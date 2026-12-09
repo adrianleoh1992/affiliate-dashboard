@@ -2,8 +2,15 @@
 
 Opsional. Tanpa konfigurasi, dashboard tetap menyimpan riwayat harian hanya di
 browser (IndexedDB) seperti sebelumnya. Dengan Supabase, seluruh akun
-(Beautyismust, Beautyisus, Rizqie, dan akun lain) memakai satu database yang
-sama untuk semua anggota tim.
+(Beautyismust, Beautyisus, Rizqie, dan akun lain) memakai satu database.
+Sejak Desember 2026 data terpisah per orang: setiap anggota hanya melihat akun
+Shopee miliknya (yang pertama ia simpan ke database) dan akun yang diberikan
+admin; admin melihat semua akun dan mengatur akses di **Tersimpan → Database
+bersama → Kelola akses tim**.
+
+Setiap unggahan langsung tersimpan (Simpan otomatis, bisa dimatikan di panel
+rencana simpan). Saat masuk, riwayat yang sempat tersimpan hanya di browser
+otomatis dikirim bila akun itu belum ada di database.
 
 ## Yang disimpan
 
@@ -22,7 +29,13 @@ ada di tabel yang sama dengan kolom `account_id`, di schema privat `dashboard`.
 | `row_hashes` | Fingerprint per baris sumber untuk klik dan iklan tanpa Ad ID, agar unggahan ulang tidak menggandakan angka |
 | `uploads` | Log file: nama, jumlah baris, baru/diperbarui/duplikat, periode, pengunggah |
 | `day_deletions` | Penanda tanggal yang dihapus, agar browser lain ikut menghapusnya |
-| `team_members` | Pengguna Supabase Auth yang boleh membaca dan menulis |
+| `team_members` | Pengguna Supabase Auth yang disetujui: `role` (`member`/`admin`) dan `active` (mencabut = `false`, tidak dihapus) |
+| `account_access` | Akun yang boleh dilihat dan diisi seorang anggota selain miliknya (`granted`) |
+| `account_settings` | Per akun: pasangan iklan↔tag (`tag_map`), Ad ID↔tag (`ad_id_map`), Setelan (`opts`), nama akun iklan (`ads_account`), pilihan akun Meta (`meta`, tanpa token) |
+
+`accounts.owner` adalah pemilik akun. Nama akun unik di seluruh database: menyimpan
+dengan nama akun milik orang lain ditolak dengan pesan "minta admin memberi akses",
+supaya satu akun Shopee tidak tercatat dua kali.
 
 Setiap baris membawa `rev`, yaitu revisi saat baris itu terakhir ditulis.
 
@@ -93,8 +106,12 @@ Token Meta Ads tidak pernah disimpan di database.
   tab. Gangguan sementara layanan login (jaringan, 429, 5xx) tidak mengeluarkan
   Anda; hanya refresh token yang ditolak. **Keluar** tidak menghapus salinan data
   di browser itu; pada komputer bersama, hapus data situs browser.
-- Saat ini semua anggota melihat semua akun. Pembatasan per akun memerlukan
-  tabel izin tambahan; belum dibuat.
+- Akses per akun: setiap fungsi yang menerima akun memeriksa
+  `dashboard.can_access` (admin, pemilik, atau diberi akses). Fungsi `admin_*`
+  hanya untuk admin; admin tidak bisa mencabut aksesnya sendiri.
+- Pengaturan per akun disinkronkan per entri (tiga arah): dua orang yang
+  memasangkan iklan berbeda tidak saling menimpa; entri yang sama memakai
+  perubahan terakhir. Token Meta ditolak database.
 
 ## Penyiapan
 
@@ -114,7 +131,13 @@ Token Meta Ads tidak pernah disimpan di database.
    - **Admin membuat akun**: matikan *Allow new users to sign up*, lalu
      **Authentication → Users → Add user** untuk setiap anggota (centang
      *Auto confirm*).
-3. Setujui anggota tim di SQL Editor:
+3. Jadikan satu orang admin (sekali, di SQL Editor). Setelah itu admin menyetujui
+   anggota lain dari dashboard (**Kelola akses tim**):
+   ```sql
+   update dashboard.team_members set role = 'admin', active = true
+   where user_id = (select id from auth.users where email = 'admin@contoh.com');
+   ```
+   Atau setujui anggota langsung di SQL Editor:
    ```sql
    insert into dashboard.team_members (user_id)
    select id from auth.users where email in ('anda@contoh.com', 'tim@contoh.com');
@@ -126,7 +149,8 @@ Token Meta Ads tidak pernah disimpan di database.
    membuat dashboard tanpa database bersama. Deploy ulang setelah mengubahnya.
 5. Buka **Data Tersimpan → Database bersama**, masuk, dan simpan laporan seperti biasa.
 
-Menghapus anggota: `delete from dashboard.team_members where user_id = ...;`
+Mencabut anggota: tombol **Cabut** di Kelola akses tim (atau
+`update dashboard.team_members set active = false where user_id = ...;`).
 
 ## Pengujian
 

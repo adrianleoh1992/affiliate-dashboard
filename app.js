@@ -27,13 +27,16 @@ function accounts(){try{const a=JSON.parse(readStorage(LS.accounts));return Arra
 function active(){const a=accounts(),saved=readStorage(LS.active);return a.includes(saved)?saved:a[0]}
 function setActive(a){localStorage.setItem(LS.active,a)}
 function map(){try{const m=JSON.parse(readStorage(LS.map+'_'+active()));return m&&typeof m==='object'&&!Array.isArray(m)?Object.fromEntries(Object.entries(m).filter(([k,v])=>k&&typeof v==='string')):{...DEFAULT_MAP}}catch(e){return{...DEFAULT_MAP}}}
-function saveMap(m){localStorage.setItem(LS.map+'_'+active(),JSON.stringify(m))}
+// Tag pairings and settings also go to the shared database when signed in
+// (cloud-settings.js); localStorage stays the working copy.
+function cloudChanged(){try{window.CloudSettings&&window.CloudSettings.changed&&window.CloudSettings.changed()}catch(e){}}
+function saveMap(m){localStorage.setItem(LS.map+'_'+active(),JSON.stringify(m));cloudChanged()}
 /* Ad ID → tag, learned from exact names (the engine's learnedIds), so an ad
    renamed later keeps its tag. Separate from the manual map: nothing in it is
    typed, and a manual mapping or the current exact name always beats it. */
 const ADMAP='adash_admap_v1';
 function adIdMap(){try{const m=JSON.parse(readStorage(ADMAP+'_'+active()));return m&&typeof m==='object'&&!Array.isArray(m)?Object.fromEntries(Object.entries(m).filter(([k,v])=>/^\d+$/.test(k)&&typeof v==='string'&&v)):{}}catch(e){return{}}}
-function rememberAdIds(learned,forget){const m=adIdMap();let changed=false;Object.entries(learned||{}).forEach(([k,v])=>{if(m[k]!==v){m[k]=v;changed=true}});(forget||[]).forEach(k=>{if(k in m){delete m[k];changed=true}});if(changed)try{localStorage.setItem(ADMAP+'_'+active(),JSON.stringify(m))}catch(e){}}
+function rememberAdIds(learned,forget){const m=adIdMap();let changed=false;Object.entries(learned||{}).forEach(([k,v])=>{if(m[k]!==v){m[k]=v;changed=true}});(forget||[]).forEach(k=>{if(k in m){delete m[k];changed=true}});if(changed)try{localStorage.setItem(ADMAP+'_'+active(),JSON.stringify(m));cloudChanged()}catch(e){}}
 const SNAP_STATUSES=new Set(['scale','pantau','stop','organik','evaluasi']);
 function validSnapshot(x){
   if(!x||typeof x!=='object'||!Number.isSafeInteger(x.id)||x.id<0||typeof x.saved!=='string'||!/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?$/.test(x.saved)||!Number.isFinite(Date.parse(x.saved.replace(' ','T'))))return false;
@@ -1713,7 +1716,7 @@ function loadOpts(){
 }
 function saveOpts(){
   const o={};O.forEach(k=>{if($(k))o[k]=$(k).value});
-  try{localStorage.setItem(LS.opts+'_'+active(),JSON.stringify(o))}catch(e){toast('Pengaturan belum tersimpan: penyimpanan tidak tersedia')}
+  try{localStorage.setItem(LS.opts+'_'+active(),JSON.stringify(o));cloudChanged()}catch(e){toast('Pengaturan belum tersimpan: penyimpanan tidak tersedia')}
 }
 O.forEach(id=>$(id).addEventListener('change',saveOpts));
 document.querySelectorAll('[data-preset]').forEach(b=>b.addEventListener('click',saveOpts));

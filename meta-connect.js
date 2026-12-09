@@ -25,6 +25,8 @@
     const next = Object.assign(load(acct), patch);
     Object.keys(next).forEach(k => { if (next[k] == null || next[k] === '') delete next[k]; });
     try { localStorage.setItem(KEY(acct || active()), JSON.stringify(next)); } catch (e) { /* storage blocked: settings stay for this session */ }
+    // The chosen ad account (never the token) is shared per account when signed in.
+    if (window.CloudSettings && window.CloudSettings.changed) window.CloudSettings.changed();
   }
   function forgetSession() { if (BUSY) BUSY.abort(); TOKEN = ''; ACCOUNTS = []; OWNER = null; }
 

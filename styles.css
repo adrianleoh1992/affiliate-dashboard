@@ -970,3 +970,11 @@ body.has-result .workspace-heading h2{font-size:22px;margin-bottom:0}
 #plcCard .src-other{display:block;font-size:11px;color:var(--text-mute);font-weight:400}
 #plcCard tr.plc-other td{color:var(--text-dim)}
 #plcCard .plc-other-box{max-height:420px;overflow:auto}
+
+/* Auto-save switch beside the save buttons, and the cloud status chip above the coverage strip. */
+.ingest-actions .auto-save{margin-right:auto;display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-dim);cursor:pointer}
+.cloud-badge{margin-left:8px;font:inherit;font-weight:600;font-size:11px;border-radius:999px;padding:1px 8px;border:1px solid var(--border);background:transparent;color:var(--text-dim);cursor:pointer}
+.cloud-badge.ok{color:var(--ok);border-color:currentColor}
+.cloud-badge.warn{color:var(--warn);border-color:currentColor}
+@media print{.cloud-badge{display:none!important}}
+.cloud-admin{margin-top:12px;border-top:1px solid var(--border);padding-top:10px}.cloud-admin h3{font-size:13px;margin:12px 0 6px}

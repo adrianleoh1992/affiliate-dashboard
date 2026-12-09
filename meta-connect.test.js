@@ -77,8 +77,8 @@ async function main() {
     assert.equal(saved.adAccountId, 'act_555');
     assert.equal(saved.adAccountTimezone, 'Asia/Jakarta');
     assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /SYNTH_TOKEN/, 'token is not persisted unless asked');
-    // Daily storage sees it like any export.
-    await page.waitForFunction(() => !document.getElementById('ingestPlan').classList.contains('hidden'));
+    // Daily storage sees it like any export: it is saved on its own.
+    await page.waitForFunction(() => !document.getElementById('savedNote').classList.contains('hidden'));
   });
 
   test('pulling again replaces the earlier pull instead of double counting', async (page, state) => {

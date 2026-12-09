@@ -15,6 +15,7 @@ const { IDBFactory, IDBKeyRange } = require('fake-indexeddb');
 const A = require('../../daily-agg');
 const DailyStore = require('../../daily-store');
 const CloudStore = require('../../cloud-store');
+const CloudSettings = require('../../cloud-settings');
 global.IDBKeyRange = IDBKeyRange;
 
 const BASE = process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/postgres';
@@ -37,10 +38,12 @@ function psql(url, sql) {
 const literal = value => { const tag = '$j' + Math.random().toString(36).slice(2) + '$'; return tag + value + tag; };
 
 const USERS = { 'admin@example.com': '00000000-0000-0000-0000-000000000001',
-  'tim@example.com': '00000000-0000-0000-0000-000000000002', 'luar@example.com': '00000000-0000-0000-0000-000000000003' };
+  'tim@example.com': '00000000-0000-0000-0000-000000000002', 'luar@example.com': '00000000-0000-0000-0000-000000000003',
+  'orang@example.com': '00000000-0000-0000-0000-000000000006', 'orang2@example.com': '00000000-0000-0000-0000-000000000007' };
 const SIGNUPS = { 'baru@example.com': '00000000-0000-0000-0000-000000000004', 'konfirmasi@example.com': '00000000-0000-0000-0000-000000000005' };
 const TYPES = { p_account_id: 'bigint', p_kind: 'text', p_expected_revision: 'bigint', p_since: 'bigint', p_date: 'date', p_name: 'text',
-  p_records: 'jsonb', p_hashes: 'jsonb', p_upload: 'jsonb', p_backup: 'jsonb' };
+  p_records: 'jsonb', p_hashes: 'jsonb', p_upload: 'jsonb', p_backup: 'jsonb',
+  p_key: 'text', p_set: 'jsonb', p_remove: 'text[]', p_user_id: 'uuid', p_active: 'boolean', p_role: 'text', p_granted: 'boolean' };
 
 function asUser(uid, sql) {
   return psql(DB_URL, `begin; set local role authenticated; set local request.jwt.claim.sub = '${uid}';
@@ -50,6 +53,7 @@ function callRpc(uid, name, args) {
   const json = literal(JSON.stringify(args || {}));
   const params = Object.keys(args || {}).map(key => {
     if (!TYPES[key]) throw new Error('unknown arg ' + key);
+    if (TYPES[key] === 'text[]') return `${key} => array(select jsonb_array_elements_text((${json}::jsonb)->'${key}'))`;
     return TYPES[key] === 'jsonb' ? `${key} => (${json}::jsonb)->'${key}'` : `${key} => ((${json}::jsonb)->>'${key}')::${TYPES[key]}`;
   }).join(', ');
   const sql = name === 'daily_list_accounts'
@@ -607,6 +611,121 @@ test('self sign-up waits for an admin before any shared data is readable or writ
   } finally { psql(DB_URL, `delete from dashboard.team_members where user_id = '${SIGNUPS['baru@example.com']}'`); }
 });
 
+// Per person (adrian, 2026-12-09): own accounts only, admin sees all and grants.
+test('per person: members see only their own accounts until the admin grants one', async () => {
+  const SHOP = 'Toko Orang';
+  const owner = await browser('orang@example.com'), other = await browser('orang2@example.com'), admin = await browser('admin@example.com');
+  const acct = await account(owner, SHOP);
+  await save(owner, acct, 'affiliate', [affiliate('p1', '2026-10-01'), affiliate('p2', '2026-10-01')]);
+  assert.equal(owner.store.status(SHOP).state, 'synced');
+  const id = Number(psql(DB_URL, `select id from dashboard.accounts where name = '${SHOP}'`));
+  assert.equal(psql(DB_URL, `select owner from dashboard.accounts where id = ${id}`), USERS['orang@example.com']);
+
+  // Admin sees it; the other member does not, and cannot read or write it by id or by name.
+  assert.ok((await admin.client.rpc('daily_list_accounts')).some(a => a.name === SHOP));
+  assert.ok(!(await other.client.rpc('daily_list_accounts')).some(a => a.name === SHOP));
+  await assert.rejects(other.client.rpc('daily_export_account', { p_account_id: id }), { code: 'PT423' });
+  await assert.rejects(other.client.rpc('daily_changes', { p_account_id: id, p_since: 0 }), { code: 'PT423' });
+  await assert.rejects(other.client.rpc('daily_delete_day', { p_account_id: id, p_kind: 'affiliate', p_date: '2026-10-01' }), { code: 'PT423' });
+  await assert.rejects(other.client.rpc('daily_get_settings', { p_account_id: id }), { code: 'PT423' });
+  await assert.rejects(other.client.rpc('daily_ensure_account', { p_name: SHOP }), { code: 'PT423' });
+  const otherAcct = await account(other, SHOP);
+  assert.equal(other.store.status(SHOP).state, 'unlinked', 'an account the member cannot see reads as not in the database');
+  await assert.rejects(save(other, otherAcct, 'affiliate', [affiliate('p9', '2026-10-02')]), /sudah dipakai anggota lain/);
+  assert.equal(remoteRows(SHOP, 'affiliate'), 1, 'nothing written by the member without access');
+  // Non-admins cannot use the admin functions.
+  await assert.rejects(other.client.rpc('admin_overview'), { code: 'PT403' });
+  await assert.rejects(other.client.rpc('admin_set_access', { p_account_id: id, p_user_id: USERS['orang2@example.com'], p_granted: true }), { code: 'PT403' });
+
+  // The admin grants: the member now reads and saves; revoking hides it again.
+  await admin.client.rpc('admin_set_access', { p_account_id: id, p_user_id: USERS['orang2@example.com'], p_granted: true });
+  const overview = await admin.client.rpc('admin_overview');
+  assert.ok(overview.access.some(x => x.account_id === id && x.user_id === USERS['orang2@example.com']));
+  assert.equal(overview.accounts.find(a => a.id === id).owner, USERS['orang@example.com']);
+  const second = await browser('orang2@example.com');
+  const granted = await account(second, SHOP);
+  assert.equal(second.store.status(SHOP).state, 'synced');
+  assert.equal((await second.local.range(granted.id, 'affiliate'))[0].orders, 2);
+  await save(second, granted, 'affiliate', [affiliate('p3', '2026-10-01')]);
+  assert.equal(Number(psql(DB_URL, `select orders from dashboard.daily_affiliate where account_id = ${id}`)), 3);
+  await admin.client.rpc('admin_set_access', { p_account_id: id, p_user_id: USERS['orang2@example.com'], p_granted: false });
+  assert.ok(!(await second.client.rpc('daily_list_accounts')).some(a => a.name === SHOP));
+  await assert.rejects(second.client.rpc('daily_export_account', { p_account_id: id }), { code: 'PT423' });
+});
+
+test('per person: the admin approves, revokes and promotes, never locking themselves out', async () => {
+  const admin = await browser('admin@example.com'), member = await browser('orang2@example.com');
+  assert.deepEqual(await member.client.rpc('daily_whoami'), { user_id: USERS['orang2@example.com'], member: true, admin: false });
+  assert.equal((await admin.client.rpc('daily_whoami')).admin, true);
+  await assert.rejects(admin.client.rpc('admin_set_member', { p_user_id: USERS['admin@example.com'], p_active: false, p_role: 'member' }), /sendiri/);
+  await admin.client.rpc('admin_set_member', { p_user_id: USERS['orang2@example.com'], p_active: false, p_role: 'member' });
+  await assert.rejects(member.client.rpc('daily_list_accounts'), { code: 'PT403' });
+  assert.equal((await member.client.rpc('daily_whoami')).member, false);
+  const users = (await admin.client.rpc('admin_overview')).users;
+  assert.deepEqual(users.find(u => u.id === USERS['orang2@example.com']), { id: USERS['orang2@example.com'], email: 'orang2@example.com', member: false, role: 'member', known: true });
+  assert.equal(users.find(u => u.id === USERS['luar@example.com']).known, false, 'never-approved sign-ups show as waiting');
+  await admin.client.rpc('admin_set_member', { p_user_id: USERS['orang2@example.com'], p_active: true, p_role: 'admin' });
+  assert.equal((await member.client.rpc('daily_whoami')).admin, true);
+  assert.ok((await member.client.rpc('daily_list_accounts')).some(a => a.name === NAME), 'an admin sees every account');
+  await admin.client.rpc('admin_set_member', { p_user_id: USERS['orang2@example.com'], p_active: true, p_role: 'member' });
+  assert.ok(!(await member.client.rpc('daily_list_accounts')).some(a => a.name === NAME));
+  await assert.rejects(member.client.rpc('admin_set_member', { p_user_id: USERS['luar@example.com'], p_active: true, p_role: 'member' }), { code: 'PT403' });
+  assert.throws(() => asUser(USERS['tim@example.com'], 'select * from dashboard.account_access'), /permission denied/);
+});
+
+// Tag pairings and settings follow the account into the database.
+test('settings: tag pairings and Setelan sync between browsers without losing either side', async () => {
+  const SHOP = 'Toko Setelan';
+  const a = await browser('orang@example.com'), b = await browser('orang@example.com');
+  const sa = new CloudSettings.Settings({ client: a.client, storage: a.client.storage });
+  const sb = new CloudSettings.Settings({ client: b.client, storage: b.client.storage });
+  const get = (s, item) => JSON.parse(s.storage.getItem(item + SHOP));
+  a.client.storage.setItem('adash_map_v3_' + SHOP, JSON.stringify({ 'Iklan Satu': 'TagSatu', 'Iklan Dua': 'TagDua' }));
+  a.client.storage.setItem('adash_admap_v1_' + SHOP, JSON.stringify({ '120212345678901234': 'TagSatu', bukan: 'x' }));
+  a.client.storage.setItem('adash_opts_v3_' + SHOP, JSON.stringify({ ppn: '0', thScale: '2.5' }));
+  a.client.storage.setItem('adash_adsacct_' + SHOP, 'AW Toko');
+  a.client.storage.setItem('adash_meta_v1_' + SHOP, JSON.stringify({ adAccountId: 'act_9', token: 'SYNTH_SECRET' }));
+  assert.deepEqual((await sa.sync(SHOP)).errors, []);
+  const id = Number(psql(DB_URL, `select id from dashboard.accounts where name = '${SHOP}'`));
+  assert.equal(psql(DB_URL, `select owner from dashboard.accounts where id = ${id}`), USERS['orang@example.com'], 'settings alone create an owned account');
+  assert.doesNotMatch(psql(DB_URL, `select string_agg(value::text, ' ') from dashboard.account_settings`), /SYNTH_SECRET|bukan/);
+  assert.equal(get(sa, 'adash_meta_v1_').token, 'SYNTH_SECRET', 'the token stays in its own browser');
+
+  // A fresh browser receives everything.
+  const fresh = await sb.sync(SHOP);
+  assert.deepEqual(fresh.changed.sort(), ['ad_id_map', 'ads_account', 'meta', 'opts', 'tag_map']);
+  assert.deepEqual(get(sb, 'adash_map_v3_'), { 'Iklan Satu': 'TagSatu', 'Iklan Dua': 'TagDua' });
+  assert.deepEqual(get(sb, 'adash_opts_v3_'), { ppn: '0', thScale: '2.5' });
+  assert.equal(b.client.storage.getItem('adash_adsacct_' + SHOP), 'AW Toko');
+  assert.deepEqual(get(sb, 'adash_meta_v1_'), { adAccountId: 'act_9' });
+
+  // Both edit different pairings; B also removes one. Neither loses the other's edit.
+  a.client.storage.setItem('adash_map_v3_' + SHOP, JSON.stringify({ 'Iklan Satu': 'TagSatu', 'Iklan Dua': 'TagDua', 'Iklan Tiga': 'TagTiga' }));
+  b.client.storage.setItem('adash_map_v3_' + SHOP, JSON.stringify({ 'Iklan Satu': 'TagSatuBaru', 'Iklan Empat': 'TagEmpat' }));
+  await sa.sync(SHOP); await sb.sync(SHOP); await sa.sync(SHOP);
+  const expected = { 'Iklan Satu': 'TagSatuBaru', 'Iklan Tiga': 'TagTiga', 'Iklan Empat': 'TagEmpat' };
+  assert.deepEqual(get(sa, 'adash_map_v3_'), expected);
+  assert.deepEqual(get(sb, 'adash_map_v3_'), expected);
+
+  // A browser that never synced adds what the team lacks and never overrides it.
+  const c = await browser('admin@example.com');
+  const sc = new CloudSettings.Settings({ client: c.client, storage: c.client.storage });
+  c.client.storage.setItem('adash_map_v3_' + SHOP, JSON.stringify({ 'Iklan Satu': 'Salah', 'Iklan Lima': 'TagLima' }));
+  await sc.sync(SHOP);
+  assert.deepEqual(get(sc, 'adash_map_v3_'), { ...expected, 'Iklan Lima': 'TagLima' });
+
+  // The database refuses a token and values the browser could not read back.
+  await assert.rejects(a.client.rpc('daily_put_setting', { p_account_id: id, p_key: 'meta', p_set: { token: 'x' }, p_remove: [] }), { code: 'PT400' });
+  await assert.rejects(a.client.rpc('daily_put_setting', { p_account_id: id, p_key: 'tag_map', p_set: { iklan: 5 }, p_remove: [] }), { code: 'PT400' });
+  await assert.rejects(a.client.rpc('daily_put_setting', { p_account_id: id, p_key: 'lain', p_set: {}, p_remove: [] }), { code: 'PT400' });
+  // Someone without access to the account cannot read or change its settings.
+  const outsider = await browser('orang2@example.com');
+  await assert.rejects(outsider.client.rpc('daily_put_setting', { p_account_id: id, p_key: 'tag_map', p_set: { x: 'y' }, p_remove: [] }), { code: 'PT423' });
+  const so = new CloudSettings.Settings({ client: outsider.client, storage: outsider.client.storage });
+  outsider.client.storage.setItem('adash_map_v3_' + SHOP, JSON.stringify({ x: 'y' }));
+  await assert.rejects(so.sync(SHOP), { code: 'PT423' });
+});
+
 test('database stores no raw order IDs or buyer fields', async () => {
   const dump = psql(DB_URL, `select string_agg(t::text, ' ') from (
     select to_jsonb(x)::text t from dashboard.daily_affiliate x union all select to_jsonb(x)::text from dashboard.uploads x
@@ -671,6 +790,19 @@ test('browser: sign in, save a CSV, and a teammate sees the same history', async
     const remote = JSON.parse(psql(DB_URL, `select coalesce(jsonb_agg(jsonb_build_object('tag', tag, 'orders', orders, 'comm', comm)), '[]')
       from dashboard.daily_affiliate a join dashboard.accounts c on c.id = a.account_id where c.name = 'default'`));
     assert.deepEqual(remote, [{ tag: 'Gamma', orders: 2, comm: 400 }]);
+    // Saved without pressing Simpan, and the upload card says it is in the cloud.
+    assert.equal(await first.page.locator('#cloudBadge').innerText(), 'Cloud: tersimpan');
+    // A tag pairing made in Kelola Tag follows the account to the next browser.
+    await first.page.evaluate(() => saveMap({ 'Iklan Gamma 2': 'Gamma' }));
+    // Sent shortly after the edit (batched): wait until this browser agrees with the database.
+    await first.page.waitForFunction(() => localStorage.getItem('adash_settings_base_v1|https://test.supabase.co|default|tag_map') === localStorage.getItem('adash_map_v3_default'));
+    assert.equal(psql(DB_URL, `select s.value->>'Iklan Gamma 2' from dashboard.account_settings s join dashboard.accounts a on a.id = s.account_id where a.name = 'default' and s.key = 'tag_map'`), 'Gamma');
+    await first.page.waitForFunction(() => /ikut tersimpan di database bersama/.test(document.getElementById('cloudCard').innerText))
+      .catch(async error => { throw new Error(error.message + '\n' + await first.page.locator('#cloudCard').innerText() + '\n' + JSON.stringify(await first.page.evaluate(() => window.CloudSettings.status()))); });
+    // tim is admin here: the team access panel opens and lists members and accounts.
+    await first.page.locator('#btnTeamAccess').click();
+    await first.page.waitForFunction(() => document.getElementById('tblAccess') && /orang@example.com/.test(document.getElementById('tblTeam').innerText));
+    assert.match(await first.page.locator('#tblAccess').innerText(), /default/);
 
     const second = await profile();
     await signIn(second.page);
@@ -678,6 +810,8 @@ test('browser: sign in, save a CSV, and a teammate sees the same history', async
       const account = (await window.__dailyStore.listAccounts('shopee')).find(a => a.name === 'default');
       return account && (await window.__dailyStore.range(account.id, 'ads')).length === 1;
     });
+    await second.page.waitForFunction(() => localStorage.getItem('adash_map_v3_default') === JSON.stringify({ 'Iklan Gamma 2': 'Gamma' }))
+      .catch(async error => { throw new Error(error.message + '\n' + JSON.stringify(await second.page.evaluate(() => [window.CloudSettings.status(), localStorage.getItem('adash_map_v3_default'), Object.keys(localStorage)]))); });
     const rows = await storedRows(second.page, 'affiliate', 'default');
     assert.equal(rows.length, 1);
     assert.equal(rows[0].orders, 2);
@@ -703,7 +837,9 @@ test('browser: sign in, save a CSV, and a teammate sees the same history', async
     for (const file of fs.readdirSync(path.join(ROOT, 'migrations')).filter(f => f.endsWith('.sql')).sort())
       psql(DB_URL, fs.readFileSync(path.join(ROOT, 'migrations', file), 'utf8'));
     psql(DB_URL, `insert into auth.users values ${Object.entries(USERS).map(([email, id]) => `('${id}', '${email}')`).join(', ')};
-      insert into dashboard.team_members (user_id) values ('${USERS['admin@example.com']}'), ('${USERS['tim@example.com']}');`);
+      insert into dashboard.team_members (user_id) values ('${USERS['admin@example.com']}'), ('${USERS['tim@example.com']}');
+      update dashboard.team_members set role = 'admin';
+      insert into dashboard.team_members (user_id) values ('${USERS['orang@example.com']}'), ('${USERS['orang2@example.com']}');`);
     for (const { name, fn } of cases) {
       try { await fn(); console.log('ok -', name); }
       catch (error) { failed++; console.error('not ok -', name, '\n', error); }

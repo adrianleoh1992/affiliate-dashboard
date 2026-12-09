@@ -17,6 +17,13 @@
   let STORE = null, ACCT = null, PLAN = null;
   let ACCOUNT_REV = 0, PLAN_REV = 0, STORED_REV = 0, SAVING = false;
   let BACKUP_REV = 0, BACKUP = null, RESTORING = false;
+  /* Auto-save: a new upload arms one automatic save of its plan. One try per
+     upload, so a refused save (offline, conflict) waits for the user instead
+     of retrying in a loop. Off switch per browser, default on. */
+  let AUTO_ARMED = false;
+  const AUTO_KEY = 'adash_autosave_v1';
+  const autoOn = () => { try { return localStorage.getItem(AUTO_KEY) !== '0'; } catch (e) { return true; } };
+  const AUTO_PUSHED = new Set();
   const DCHARTS = {};
 
   /* app.js declares these as top-level `function`, which does land on window.
@@ -187,6 +194,10 @@
     $('btnSkipSave').classList.toggle('hidden', !writable);
     $('ingestPlan').classList.remove('hidden');
     $('savedNote').classList.add('hidden');
+    if (AUTO_ARMED && writable && autoOn() && !SAVING && !RESTORING) {
+      AUTO_ARMED = false;
+      setTimeout(() => { if (PLAN && !SAVING) btn.click(); }, 0);
+    }
   }
 
   /* ── Stored history ─────────────────────────────────────────────────────── */
@@ -420,12 +431,13 @@
   // moment to compute the ingest plan, because rowsData is available then.
   window.onDashboardData = ({ files }) => {
     FILES_SNAP = files || [];
+    AUTO_ARMED = FILES_SNAP.length > 0;
     run(async () => { await buildPlan(); await renderStored(); });
   };
   const origReset = window.reset;
   window.reset = function () {
     origReset.apply(this, arguments);
-    PLAN = null; FILES_SNAP = []; ++PLAN_REV; ++STORED_REV;
+    PLAN = null; FILES_SNAP = []; ++PLAN_REV; ++STORED_REV; AUTO_ARMED = false;
     cancelBackup();
     $('ingestPlan').classList.add('hidden');
     $('savedNote').classList.add('hidden');
@@ -438,6 +450,14 @@
       else if (t.dataset.tab === 'unggahan') run(renderUploads);
     });
   }));
+
+  if ($('autoSave')) {
+    $('autoSave').checked = autoOn();
+    $('autoSave').addEventListener('change', () => {
+      try { localStorage.setItem(AUTO_KEY, $('autoSave').checked ? '1' : '0'); } catch (e) {}
+      toast($('autoSave').checked ? 'Simpan otomatis aktif: upload berikutnya langsung disimpan' : 'Simpan otomatis mati: tekan Simpan setelah upload');
+    });
+  }
 
   $('btnSkipSave').onclick = () => {
     $('ingestPlan').classList.add('hidden');
@@ -475,8 +495,10 @@
         + (skipped ? `, ${skipped} file dilewati karena sudah pernah diunggah` : '')
         + (refused.length ? `. <b>${refused.length} file tidak disimpan</b> (${esc(refused[0].file)}): ${esc(refused[0].error)}` : '')
         + `. Buka tab <b>Data Tersimpan</b> untuk melihat trennya.`
-        + (window.__cloudStore ? (STORE.enabled ? ' Tercatat juga di database bersama untuk seluruh tim.'
-          : ' <b>Hanya tersimpan di browser ini</b>: masuk ke Database bersama di tab Data Tersimpan agar tim ikut melihatnya.') : '');
+        + (window.__cloudStore ? (STORE.enabled
+          ? (refused.length && !added && !updated ? ' <b>Belum tersimpan di database bersama.</b> Perbaiki penyebabnya lalu tekan Simpan lagi.' : ' Tercatat juga di database bersama (cloud) untuk seluruh tim.')
+          : ' <b>Hanya tersimpan di browser ini, belum di cloud</b>: masuk ke Database bersama di tab Tersimpan. Bila akun ini belum ada di database bersama, riwayatnya langsung terkirim begitu Anda masuk.') : '')
+        + ' Salah akun? Hapus tanggalnya di tab Tersimpan.';
       $('savedNote').classList.remove('hidden');
       toast('Tersimpan: ' + nf(added) + ' baris baru');
     } catch (e) {
@@ -496,7 +518,9 @@
 
   // app.js assigns .onchange directly; addEventListener stacks after it, so its
   // reset() runs first and this re-syncs against the account it switched to.
+  const syncSettings = options => window.CloudSettings && window.CloudSettings.syncNow && window.CloudSettings.syncNow(options);
   $('account').addEventListener('change', () => run(async () => {
+    syncSettings();
     await refreshAccounts(); await buildPlan(); await renderStored(); await renderUploads(); await renderDayIndex();
   }));
   $('btnNewAcct').addEventListener('click', () => {
@@ -508,6 +532,7 @@
   if (adsField) adsField.addEventListener('change', () => run(async () => {
     const v = adsField.value.trim();
     try { v ? localStorage.setItem(adsKey(shopeeName()), v) : localStorage.removeItem(adsKey(shopeeName())); } catch (e) {}
+    if (window.CloudSettings && window.CloudSettings.changed) window.CloudSettings.changed();
     await refreshAccounts();
     toast(v ? 'Akun iklan: ' + v : 'Nama akun iklan dikosongkan');
   }));
@@ -599,6 +624,27 @@
     }
   };
 
+  /* History saved in this browser while signed out goes to the shared
+     database on its own once the account there is empty ("unlinked"): there
+     is nothing to overwrite. When both sides hold data ("conflict") the
+     user still decides in the Database bersama card. */
+  function autoPush(change) {
+    const status = change.status;
+    if (!status || status.state !== 'unlinked' || !status.localRows || change.name !== shopeeName()) return;
+    if (AUTO_PUSHED.has(change.name) || SAVING || RESTORING) return;
+    AUTO_PUSHED.add(change.name);
+    const name = change.name, expected = status.remote ? status.remote.revision : 0;
+    SAVING = true;
+    Promise.resolve().then(() => STORE.push(name, expected))
+      .then(() => { toast(`Riwayat "${name}" di browser ini terkirim ke database bersama`); },
+        e => {
+          // The name belongs to someone else: say so on the card instead of "will be sent".
+          if (e && e.code === 'PT423' && STORE.setStatus) STORE.setStatus(name, { state: 'error', message: e.message, access: true });
+          toast('Riwayat lokal belum terkirim ke database bersama: ' + e.message);
+        })
+      .finally(() => { SAVING = false; if (name === shopeeName()) run(refreshViews); if (window.CloudPanel) window.CloudPanel.render(); });
+  }
+
   async function refreshViews() {
     ++STORED_REV; ++PLAN_REV;
     await refreshCoverage(); await renderStored(); await renderUploads(); await renderDayIndex(); await buildPlan();
@@ -613,6 +659,9 @@
       if (window.CloudStore) STORE = window.CloudStore.attach(STORE, { onChange: change => {
         if (window.CloudPanel) window.CloudPanel.render();
         if (change.data && !SAVING && !RESTORING && change.name === shopeeName()) run(refreshViews);
+        // Signed in or out: fetch this account's pairings and settings, and the team's account list.
+        if (change.name === null) syncSettings({ accounts: true });
+        autoPush(change);
       } });
       window.__dailyStore = STORE;
       await refreshAccounts();
@@ -621,6 +670,7 @@
       await renderUploads();
       await renderDayIndex();
       if (window.CloudPanel) window.CloudPanel.render();
+      syncSettings({ accounts: true });
     } catch (e) {
       toast('Gagal membuka penyimpanan: ' + e.message);
     }

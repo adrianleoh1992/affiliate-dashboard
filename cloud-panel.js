@@ -28,18 +28,44 @@
     checking: () => ['Memeriksa database bersama…', ''],
     synced: s => ['Tersinkron', `Data akun ini sama dengan database bersama (revisi ${nf(s.revision)}). Setiap Simpan dan hapus tanggal langsung tercatat untuk seluruh tim.`],
     unlinked: s => ['Belum ada di database bersama', s.localRows
-      ? `Browser ini menyimpan ${nf(s.localRows)} agregat untuk akun ini. Kirim sekarang, atau otomatis terkirim saat Anda menekan Simpan berikutnya.`
-      : 'Akun dibuat di database bersama saat Anda pertama kali menyimpan laporan.'],
+      ? `Browser ini menyimpan ${nf(s.localRows)} agregat untuk akun ini. Riwayat ini dikirim otomatis; bila gagal, tekan Kirim riwayat lokal.`
+      : 'Akun dibuat di database bersama saat laporan pertama diunggah dan disimpan.'],
     conflict: s => ['Perlu dipilih', `Browser ini punya ${nf(s.localRows)} agregat yang belum pernah tersinkron, sedangkan database bersama sudah berisi data akun ini. `
       + 'Penyimpanan dihentikan agar tidak ada yang tertimpa diam-diam. Disarankan: Unduh backup, pakai data database bersama, lalu unggah ulang CSV yang disimpan saat offline (baris yang sudah ada otomatis dilewati).'],
-    error: s => ['Tidak terhubung', s.message + ' Data tidak disimpan ke mana pun sampai koneksi pulih.'],
+    error: s => s.access ? ['Perlu akses admin', s.message + ' Sampai itu, data akun ini hanya tersimpan di browser ini.']
+      : ['Tidak terhubung', s.message + ' Data tidak disimpan ke mana pun sampai koneksi pulih.'],
     pending: () => ['Menunggu persetujuan', 'Akun ini sudah terdaftar tetapi belum disetujui admin, jadi belum bisa membaca atau menyimpan ke database bersama. '
       + 'Minta admin menambahkan Anda sebagai anggota tim, lalu tekan Periksa ulang. Sampai saat itu, data hanya tersimpan di browser ini.'],
   };
 
+  const BADGE = {
+    signedOut: ['warn', 'Cloud: belum masuk'], checking: ['', 'Cloud: memeriksa…'], synced: ['ok', 'Cloud: tersimpan'],
+    unlinked: ['warn', 'Cloud: belum terkirim'], conflict: ['warn', 'Cloud: perlu dipilih'], error: ['warn', 'Cloud: tidak terhubung'],
+    pending: ['warn', 'Cloud: menunggu persetujuan'], access: ['warn', 'Cloud: perlu akses admin'],
+  };
+  // Small status chip on the upload card, so "is this in the cloud?" is answered where files are dropped.
+  function badge(store) {
+    const el = $('cloudBadge');
+    if (!el) return;
+    const status = store.client.signedIn ? store.status(name()) : { state: 'signedOut' };
+    const state = status.state === 'error' && status.access ? 'access' : status.state;
+    const [tone, text] = BADGE[state] || BADGE.checking;
+    el.className = 'cloud-badge' + (tone ? ' ' + tone : '');
+    el.textContent = text;
+    el.onclick = () => { const tab = $('tab-tersimpan'); if (tab) tab.click(); const card = $('cloudCard'); if (card) card.scrollIntoView({ block: 'start' }); };
+  }
+  function settingsLine() {
+    const cs = window.CloudSettings && window.CloudSettings.status ? window.CloudSettings.status() : null;
+    if (!cs || cs.state === 'idle') return '';
+    if (cs.state === 'syncing') return '<p class="hint">Pasangan iklan↔tag dan Setelan: menyinkronkan…</p>';
+    if (cs.state === 'error') return `<p class="hint"><b>Pasangan iklan↔tag dan Setelan belum tersinkron:</b> ${esc(cs.message)}</p>`;
+    return `<p class="hint">Pasangan iklan↔tag, Setelan, dan nama akun iklan akun ini ikut tersimpan di database bersama (terakhir ${esc(cs.at.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }))}).</p>`;
+  }
+
   function render() {
     const store = shared();
     if (!store) return;
+    badge(store);
     const card = mount();
     if (!card) return;
     const client = store.client;
@@ -92,9 +118,10 @@
         <span class="pill ${status.state === 'synced' ? 'ok-pill' : 'warn-pill'}">${esc(title)}</span>
         <span class="sub">${esc(client.user ? client.user.email : '')}</span>
         <button class="btn sm ghost" data-cloud="logout">Keluar</button></div>
-      <p class="hint">${esc(detail)}</p>
-      <div class="button-row">${buttons.join('')}</div>`;
+      <p class="hint">${esc(detail)}</p>${settingsLine()}
+      <div class="button-row">${buttons.join('')}</div><div id="cloudAdmin"></div>`;
     card.querySelectorAll('[data-cloud]').forEach(button => { button.disabled = BUSY; button.onclick = () => handle(button.dataset.cloud); });
+    if (window.CloudAdmin) window.CloudAdmin.render($('cloudAdmin'), client);
   }
 
   function handle(action) {

@@ -92,7 +92,7 @@
     <div id="importProgress" class="import-progress hidden" role="status" aria-live="polite"><div><b id="importProgressLabel">Membaca laporan</b><progress id="importProgressBar" max="1" value="0"></progress></div><button class="btn sm" id="btnCancelImport">Batalkan pembacaan</button></div>
     <section id="importFeedback" class="import-feedback hidden" aria-label="Hasil pemeriksaan file"><div class="feedback-head"><h3>Hasil pemeriksaan</h3><button class="btn ghost sm" id="btnClearFeedback">Tutup hasil</button></div><div id="importFeedbackRows"></div></section>
 
-    <p class="storage-scope-label">Riwayat akun yang sudah disimpan</p>
+    <p class="storage-scope-label">Riwayat akun yang sudah disimpan <button type="button" class="cloud-badge hidden" id="cloudBadge" title="Buka status database bersama"></button></p>
     <div class="chips covstrip" id="covStrip"></div>
 
     <div id="ingestPlan" class="hidden">
@@ -101,6 +101,7 @@
           <span class="sub">Laporan komisi revisi mengganti angka per pesanan, dan iklan dengan Ad ID diganti per tanggal dan Ad ID. Klik dan iklan tanpa Ad ID ditambahkan ke total harian; baris identik dilewati.</span></div>
         <div id="planRows"></div>
         <div class="ingest-actions">
+          <label class="auto-save" title="Setiap upload langsung disimpan ke riwayat akun yang dipilih (dan ke database bersama bila sudah masuk)"><input type="checkbox" id="autoSave"> Simpan otomatis</label>
           <button class="btn ghost" id="btnSkipSave">Jangan simpan</button>
           <button class="btn primary" id="btnSaveAll">Simpan ke Riwayat</button>
         </div>
@@ -580,6 +581,8 @@
 <script src="import-pipeline.js"></script>
 <script src="export-data.js"></script>
 <script src="app.js"></script>
+<script src="cloud-settings.js"></script>
+<script src="cloud-admin.js"></script>
 <script src="cloud-panel.js"></script>
 <script src="meta-api.js"></script>
 <script src="meta-connect.js"></script>
