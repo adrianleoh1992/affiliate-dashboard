@@ -43,7 +43,8 @@ const USERS = { 'admin@example.com': '00000000-0000-0000-0000-000000000001',
 const SIGNUPS = { 'baru@example.com': '00000000-0000-0000-0000-000000000004', 'konfirmasi@example.com': '00000000-0000-0000-0000-000000000005' };
 const TYPES = { p_account_id: 'bigint', p_kind: 'text', p_expected_revision: 'bigint', p_since: 'bigint', p_date: 'date', p_name: 'text',
   p_records: 'jsonb', p_hashes: 'jsonb', p_upload: 'jsonb', p_backup: 'jsonb',
-  p_key: 'text', p_set: 'jsonb', p_remove: 'text[]', p_user_id: 'uuid', p_active: 'boolean', p_role: 'text', p_granted: 'boolean' };
+  p_key: 'text', p_set: 'jsonb', p_remove: 'text[]', p_user_id: 'uuid', p_active: 'boolean', p_role: 'text', p_granted: 'boolean',
+  p_orders: 'jsonb', p_start: 'date', p_end: 'date', p_payout: 'jsonb' };
 
 function asUser(uid, sql) {
   return psql(DB_URL, `begin; set local role authenticated; set local request.jwt.claim.sub = '${uid}';
@@ -120,8 +121,10 @@ async function account(b, name = NAME) {
   await b.store.sync(name);
   return acct;
 }
-const save = (b, acct, kind, rows, name) => b.store.saveDaily(acct.id, kind, [], {
+const saveFull = (b, acct, kind, rows, name) => b.store.saveDaily(acct.id, kind, [], {
   rawRows: rows, sourceRows: rows.length, fileHash: A.hashRows(rows), fileName: name || kind + '.csv' });
+// The totals only; products per order (items) have their own tests.
+const save = (...args) => saveFull(...args).then(({ items, ...totals }) => totals);
 
 const affiliate = (id, date = '2026-09-01', extra = {}) => ({
   'ID Pemesanan': id, 'ID Produk': 'p-' + id, 'Status Pesanan': 'Selesai', 'Waktu Pemesanan': date + ' 10:00:00',
@@ -726,10 +729,101 @@ test('settings: tag pairings and Setelan sync between browsers without losing ei
   await assert.rejects(so.sync(SHOP), { code: 'PT423' });
 });
 
+const product = (id, date, extra = {}) => affiliate(id, date, { 'Nama Toko': 'Toko Serum', 'Nama Barange': 'Serum Wajah 30ml',
+  'Harga(Rp)': 10000, 'Persentase Komisi Shopee pada Produk': '12%', 'Tipe Pesanan': 'Pesanan Produk dari Toko yang Dipromosikan',
+  'Nama Pembeli': 'Budi', ...extra });
+
+test('items: products and every status are saved per order and replaced by a revised report', async () => {
+  const SHOP = 'Produk Toko';
+  const a = await browser('admin@example.com'), b = await browser('tim@example.com');
+  const acct = await account(a, SHOP);
+  const first = [product('i1', '2026-11-01'), product('i2', '2026-11-01', { 'Status Pesanan': 'Tertunda' }),
+    product('i2', '2026-11-01', { 'Status Pesanan': 'Tertunda', 'Nama Barange': 'Toner 100ml', 'Total Komisi per Produk(Rp)': 500 }),
+    product('i3', '2026-11-01', { 'Status Pesanan': 'Dibatalkan', 'Total Komisi per Produk(Rp)': 0, 'Nilai Pembelian(Rp)': 0, 'Jumlah Pengembalian Dana(Rp)': 20000 }),
+    product('i4', '2026-11-02', { 'Status Pesanan': 'Belum Dibayar', 'Tag_link1': 'Toner B' })];
+  const res = await saveFull(a, acct, 'affiliate', first);
+  assert.deepEqual(res.items, { orders: 4, written: 4 });
+  const id = Number(psql(DB_URL, `select id from dashboard.accounts where name = '${SHOP}'`));
+  let orders = await a.store.items(acct.id, '2026-11-01', '2026-11-30');
+  assert.equal(orders.length, 4);
+  // Same order keys as the saved order parts.
+  const [rec] = await a.local.range(acct.id, 'affiliate', '2026-11-01', '2026-11-01');
+  assert.deepEqual(orders.filter(o => o.date === '2026-11-01').map(o => o.order_key).sort(), Object.keys(rec.order_parts).sort());
+  const i2 = orders.find(o => o.items.length === 2);
+  assert.deepEqual(i2.items.map(x => [x.n, x.s, x.st, x.c, x.pct, x.a]).sort(),
+    [['Serum Wajah 30ml', 'Toko Serum', 'Tertunda', 1234.5, 12, 'd'], ['Toner 100ml', 'Toko Serum', 'Tertunda', 500, 12, 'd']]);
+  // Range and the second browser (same database) agree.
+  assert.equal((await a.store.items(acct.id, '2026-11-02', null)).length, 1);
+  const bAcct = await account(b, SHOP);
+  assert.equal((await b.store.items(bAcct.id, null, null)).length, 4);
+
+  let byTag = A.summarizeItems(orders, o => o.tag).find(g => g.key === 'Serum A');
+  assert.deepEqual([byTag.done, byTag.pending, byTag.cancelled, byTag.cancel_rate], [1, 1, 1, 50]);
+  assert.equal(byTag.cancelled_comm_est, 20000 * 0.12);
+
+  // Revised report: i2 completes, i1 cancels. Items follow; totals were replaced the same way.
+  await saveFull(a, acct, 'affiliate', [product('i1', '2026-11-01', { 'Status Pesanan': 'Dibatalkan', 'Total Komisi per Produk(Rp)': 0 }),
+    product('i2', '2026-11-01'), product('i2', '2026-11-01', { 'Nama Barange': 'Toner 100ml', 'Total Komisi per Produk(Rp)': 500 })], 'revisi.csv');
+  orders = await a.store.items(acct.id, null, null);
+  byTag = A.summarizeItems(orders, o => o.tag).find(g => g.key === 'Serum A');
+  assert.deepEqual([byTag.done, byTag.pending, byTag.cancelled], [1, 0, 2]);
+  assert.equal(byTag.comm_done, 1234.5 + 500);
+  assert.equal(Number(psql(DB_URL, `select comm_done from dashboard.daily_affiliate where account_id = ${id} and tag = 'Serum A'`)), 1234.5 + 500);
+
+  // Products are summed across orders and tags.
+  const serum = A.summarizeItems(orders, (o, it) => it.p).find(g => g.name === 'Serum Wajah 30ml');
+  assert.deepEqual([serum.kept, serum.cancelled, serum.direct], [1, 2, 1]);
+
+  // A deleted day hides its items; re-uploading the same (already logged) file brings totals and items back.
+  await a.store.deleteDay(acct.id, 'affiliate', '2026-11-02');
+  assert.equal((await a.store.items(acct.id, '2026-11-02', '2026-11-02')).length, 0);
+  // An old file saved again (skipped as a duplicate) still fills in items.
+  psql(DB_URL, `update dashboard.order_items set items = '[{"p":"h:0000000000000000"}]' where account_id = ${id} and date = '2026-11-01'`);
+  const again = await saveFull(a, acct, 'affiliate', [product('i1', '2026-11-01', { 'Status Pesanan': 'Dibatalkan', 'Total Komisi per Produk(Rp)': 0 }),
+    product('i2', '2026-11-01'), product('i2', '2026-11-01', { 'Nama Barange': 'Toner 100ml', 'Total Komisi per Produk(Rp)': 500 })], 'revisi.csv');
+  assert.equal(again.skipped, true);
+  assert.equal(again.items.written, 2);
+  // i1 and i2 (in the file) are rewritten; i3 (not in it) keeps what it had.
+  assert.equal((await a.store.items(acct.id, '2026-11-01', '2026-11-01')).filter(o => o.items[0].n).length, 2);
+
+  // Validation and access.
+  await assert.rejects(a.client.rpc('daily_put_items', { p_account_id: id, p_orders: [{ date: '2026-11-01', tag: 'X', order_key: 'o1', items: [{ p: 'h:0000000000000000' }] }] }), { code: 'PT400' });
+  await assert.rejects(a.client.rpc('daily_put_items', { p_account_id: id, p_orders: [{ date: '2026-11-01', tag: 'X', order_key: '0000000000000000', items: [{ p: 'h:0000000000000000', buyer: 'Budi' }] }] }), { code: 'PT400' });
+  const outsider = await browser('orang2@example.com');
+  await assert.rejects(outsider.client.rpc('daily_items', { p_account_id: id, p_start: null, p_end: null }), { code: 'PT423' });
+  await assert.rejects(outsider.client.rpc('daily_put_items', { p_account_id: id, p_orders: [] }), { code: 'PT423' });
+  assert.throws(() => asUser(USERS['admin@example.com'], 'select count(*) from dashboard.order_items'), /permission denied/);
+  assert.throws(() => asUser(USERS['admin@example.com'], 'select count(*) from dashboard.payouts'), /permission denied/);
+  assert.doesNotMatch(psql(DB_URL, `select string_agg(items::text, ' ') from dashboard.order_items`), /Budi|"i1"|"i2"/);
+});
+
+test('payouts: add, change, remove, shared between browsers, and refused without access', async () => {
+  const SHOP = 'Produk Toko';
+  const a = await browser('admin@example.com'), b = await browser('tim@example.com');
+  const acct = await account(a, SHOP), bAcct = await account(b, SHOP);
+  let list = await a.store.putPayout(acct.id, { id: 'pay-00000001', paid_on: '2026-11-05', amount: 1250000.5, note: 'Cair Utama' });
+  list = await a.store.putPayout(acct.id, { id: 'pay-00000002', paid_on: '2026-11-09', amount: 800000, period_start: '2026-11-01', period_end: '2026-11-07' });
+  assert.deepEqual(list.map(p => [p.paid_on, Number(p.amount)]), [['2026-11-05', 1250000.5], ['2026-11-09', 800000]]);
+  assert.equal(list[1].period_end, '2026-11-07');
+  list = await b.store.putPayout(bAcct.id, { id: 'pay-00000001', paid_on: '2026-11-05', amount: 1300000, note: 'koreksi' });
+  assert.equal(Number(list[0].amount), 1300000);
+  list = await a.store.putPayout(acct.id, { id: 'pay-00000002', removed: true });
+  assert.deepEqual((await b.store.payouts(bAcct.id)).map(p => p.id), ['pay-00000001']);
+  assert.equal(psql(DB_URL, `select count(*) from dashboard.payouts`), '2', 'removed, never erased');
+  const id = Number(psql(DB_URL, `select id from dashboard.accounts where name = '${SHOP}'`));
+  await assert.rejects(a.client.rpc('daily_put_payout', { p_account_id: id, p_payout: { id: 'pay-00000003', paid_on: 'kemarin', amount: 1 } }), { code: 'PT400' });
+  await assert.rejects(a.client.rpc('daily_put_payout', { p_account_id: id, p_payout: { id: 'pay-00000003', paid_on: '2026-11-01', amount: '1000' } }), { code: 'PT400' });
+  await assert.rejects(a.client.rpc('daily_put_payout', { p_account_id: id, p_payout: { id: 'pay-00000003', paid_on: '2026-11-01', amount: 1, period_start: '2026-11-09', period_end: '2026-11-01' } }), { code: 'PT400' });
+  const outsider = await browser('orang2@example.com');
+  await assert.rejects(outsider.client.rpc('daily_payouts', { p_account_id: id }), { code: 'PT423' });
+  await assert.rejects(outsider.client.rpc('daily_put_payout', { p_account_id: id, p_payout: { id: 'pay-00000009', paid_on: '2026-11-01', amount: 1 } }), { code: 'PT423' });
+});
+
 test('database stores no raw order IDs or buyer fields', async () => {
   const dump = psql(DB_URL, `select string_agg(t::text, ' ') from (
     select to_jsonb(x)::text t from dashboard.daily_affiliate x union all select to_jsonb(x)::text from dashboard.uploads x
-    union all select to_jsonb(x)::text from dashboard.row_hashes x) s`);
+    union all select to_jsonb(x)::text from dashboard.row_hashes x union all select to_jsonb(x)::text from dashboard.order_items x
+    union all select to_jsonb(x)::text from dashboard.payouts x) s`);
   assert.doesNotMatch(dump, /"o1"|p-o1|ID Pemesanan|Waktu Pemesanan/);
 });
 
@@ -816,6 +910,24 @@ test('browser: sign in, save a CSV, and a teammate sees the same history', async
     assert.equal(rows.length, 1);
     assert.equal(rows[0].orders, 2);
     assert.match(await second.page.locator('#tblDayIdx').innerText(), /2026-09-20/);
+    // Products and order status saved by the first browser show up in the second.
+    await second.page.waitForFunction(() => /Synthetic Product 91/.test(document.getElementById('tblStoredProducts').innerText))
+      .catch(async error => { throw new Error(error.message + '\n' + await second.page.locator('#cardStoredProducts').innerText()); });
+    assert.match(await second.page.locator('#tblStoredProducts').innerText(), /Synthetic Shop/);
+    assert.match(await second.page.locator('#tblStoredStatus').innerText(), /Gamma/);
+    assert.match(await second.page.locator('#storedStatusStrip').innerText(), /Selesai\s*2/i);
+    // A payout typed in, then two pasted from a sheet.
+    await second.page.fill('#payDate', '2026-09-25');
+    await second.page.fill('#payAmount', '1.250.000');
+    await second.page.locator('#btnAddPayout').click();
+    await second.page.waitForFunction(() => /2026-09-25/.test(document.getElementById('tblPayouts').innerText));
+    await second.page.locator('.paste-box summary').click();
+    await second.page.fill('#payPaste', 'Tanggal\tJumlah\n28/09/2026\t500.000\n1/10/2026\tRp 75.500,50\nbukan baris');
+    await second.page.locator('#btnPastePayouts').click();
+    await second.page.waitForFunction(() => /2026-10-01/.test(document.getElementById('tblPayouts').innerText));
+    assert.equal(psql(DB_URL, `select string_agg(paid_on || '=' || amount, ',' order by paid_on) from dashboard.payouts p
+      join dashboard.accounts a on a.id = p.account_id where a.name = 'default'`), '2026-09-25=1250000.00,2026-09-28=500000.00,2026-10-01=75500.50');
+    assert.match(await second.page.locator('#payoutStrip').innerText(), /Pencairan di rentang ini\s*Rp\s?1\.825\.501/i);
     for (const { external, errors } of [first, second]) {
       assert.deepEqual(errors, [], 'uncaught browser errors');
       assert.deepEqual(external, [], 'requests outside the dashboard and Supabase');

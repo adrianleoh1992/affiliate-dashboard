@@ -978,3 +978,8 @@ body.has-result .workspace-heading h2{font-size:22px;margin-bottom:0}
 .cloud-badge.warn{color:var(--warn);border-color:currentColor}
 @media print{.cloud-badge{display:none!important}}
 .cloud-admin{margin-top:12px;border-top:1px solid var(--border);padding-top:10px}.cloud-admin h3{font-size:13px;margin:12px 0 6px}
+
+/* Pencairan: paste box */
+.paste-box{margin:10px 0}
+.paste-box summary{cursor:pointer;font-size:12px;font-weight:700;color:var(--text-mute)}
+.paste-box textarea{width:100%;font-family:inherit;font-size:12.5px;border:1px solid var(--border-strong);border-radius:6px;padding:8px;background:var(--surface);color:var(--text)}

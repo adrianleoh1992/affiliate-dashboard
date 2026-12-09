@@ -382,6 +382,47 @@
           <b>Tidak diketahui</b> = data yang disimpan sebelum kolom ini dibaca; unggah ulang laporan komisi hari itu untuk mengisinya.</p>
         <div class="tscroll"><table id="tblStoredAttr"><thead></thead><tbody></tbody><tfoot></tfoot></table></div>
       </div>
+      <div class="card" id="cardStoredStatus">
+        <div class="card-head"><h2>Status pesanan dan komisi final per tag</h2>
+          <span class="sub" id="storedStatusNote"></span></div>
+        <p class="hint">Dari rincian produk yang tersimpan di database bersama, untuk rentang tanggal di atas (tanggal pesanan).
+          <b>% Batal</b> = pesanan batal ÷ pesanan yang sudah final (Selesai + Batal); pesanan Tertunda belum dihitung karena belum diputuskan.
+          <b>Proyeksi komisi final</b> = komisi Selesai + komisi Tertunda × (1 − % Batal). Tag dengan kurang dari 20 pesanan final memakai % Batal seluruh akun (ditandai *).
+          Komisi batal adalah perkiraan: Shopee menulis 0 untuk baris batal, jadi dihitung dari nilai pesanan × % komisi produk.</p>
+        <div class="strip" id="storedStatusStrip"></div>
+        <div class="tscroll"><table id="tblStoredStatus"><thead></thead><tbody></tbody><tfoot></tfoot></table></div>
+      </div>
+      <div class="card" id="cardStoredProducts">
+        <div class="card-head"><h2>Produk tersimpan</h2>
+          <span class="sub" id="storedProductsNote"></span></div>
+        <p class="hint">Semua produk dari laporan komisi yang disimpan, termasuk produk "tidak langsung" yang dibeli setelah klik.
+          Komisi = Selesai + Tertunda. Produk dengan komisi tinggi dan % Batal rendah adalah kandidat untuk diiklankan langsung.
+          Data yang disimpan sebelum fitur ini belum punya rincian produk: unggah ulang laporan komisi periode itu (angka total tidak berubah, hanya produknya terisi).</p>
+        <div class="table-tools"><label for="storedProductSearch">Cari</label><input id="storedProductSearch" type="search" placeholder="Nama produk, toko, atau tag…" autocomplete="off"><span id="storedProductCount" class="hint"></span></div>
+        <div class="tscroll"><table id="tblStoredProducts"><thead></thead><tbody></tbody></table></div>
+        <div class="button-row"><button class="btn sm hidden" id="btnStoredProductsAll">Tampilkan semua</button></div>
+      </div>
+      <div class="card" id="cardPayouts">
+        <div class="card-head"><h2>Pencairan komisi</h2>
+          <span class="sub" id="payoutNote"></span></div>
+        <p class="hint">Catat uang yang benar-benar cair dari Shopee, misalnya dari sheet "Cair Utama". Dashboard menghitung komisi menurut tanggal pesanan,
+          sedangkan pencairan menurut tanggal uang masuk, jadi selisih dalam satu rentang wajar; yang perlu dicek adalah selisih yang terus membesar.</p>
+        <div class="ctrls ctrls-inline">
+          <div class="field"><label for="payDate">Tanggal cair</label><input type="date" id="payDate"></div>
+          <div class="field"><label for="payAmount">Jumlah (Rp)</label><input type="text" inputmode="numeric" id="payAmount" placeholder="1.250.000"></div>
+          <div class="field"><label for="payStart">Periode dari (opsional)</label><input type="date" id="payStart"></div>
+          <div class="field"><label for="payEnd">sampai</label><input type="date" id="payEnd"></div>
+          <div class="field"><label for="payNoteInput">Catatan</label><input type="text" id="payNoteInput" maxlength="500"></div>
+          <div class="field"><label>&nbsp;</label><button class="btn primary" id="btnAddPayout">Simpan pencairan</button></div>
+        </div>
+        <details class="paste-box"><summary>Tempel banyak sekaligus dari spreadsheet</summary>
+          <p class="hint">Salin dua kolom dari sheet (tanggal, jumlah), satu pencairan per baris, lalu tempel di sini. Tanggal boleh 2026-09-05, 05/09/2026, atau 5/9/2026.</p>
+          <textarea id="payPaste" rows="5" placeholder="05/09/2026	1.250.000"></textarea>
+          <div class="button-row"><button class="btn" id="btnPastePayouts">Simpan semua baris</button></div>
+        </details>
+        <div class="strip" id="payoutStrip"></div>
+        <div class="tscroll"><table id="tblPayouts"><thead></thead><tbody></tbody></table></div>
+      </div>
       <div class="card">
         <div class="card-head"><h2>Data Tersimpan per Hari</h2>
           <span class="sub" id="dayIdxNote"></span></div>
@@ -587,5 +628,6 @@
 <script src="meta-api.js"></script>
 <script src="meta-connect.js"></script>
 <script src="daily-layer.js"></script>
+<script src="stored-products.js"></script>
 </body>
 </html>

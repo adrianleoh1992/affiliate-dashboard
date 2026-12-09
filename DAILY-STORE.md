@@ -19,6 +19,8 @@ reload tanpa mengunggah ulang laporan affiliate.
 
 CSV mentah, nama produk, toko, dan ID order mentah tidak dipersistenkan oleh
 alur simpan harian. Data berada di IndexedDB pada origin browser yang sama.
+Rincian produk dan status per pesanan, serta pencairan, hanya disimpan di
+database bersama (lihat SUPABASE.md, tabel `order_items` dan `payouts`).
 
 ## Jaminan penggabungan
 
