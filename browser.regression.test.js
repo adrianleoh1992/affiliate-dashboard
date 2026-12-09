@@ -83,13 +83,23 @@ async function importSnapshots(page, snapshots) {
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 }
 
+// A new upload saves on its own (auto-save, default on). A plan that is still
+// waiting (auto-save off, or the files were already used once, as after
+// deleting a day) needs Simpan. Either way this returns once the note shows.
 async function saveDaily(page) {
+  const state = () => page.evaluate(() => {
+    const button = document.getElementById('btnSaveAll');
+    if (!document.getElementById('savedNote').classList.contains('hidden')) return 'saved';
+    return !document.getElementById('ingestPlan').classList.contains('hidden') && button.dataset.mode === 'save' && !button.disabled ? 'ready' : '';
+  });
   await page.waitForFunction(() => {
     const button = document.getElementById('btnSaveAll');
-    return !document.getElementById('ingestPlan').classList.contains('hidden') &&
-      button.dataset.mode === 'save' && !button.disabled;
+    return !document.getElementById('savedNote').classList.contains('hidden') ||
+      (!document.getElementById('ingestPlan').classList.contains('hidden') && button.dataset.mode === 'save' && !button.disabled);
   });
-  await page.locator('#btnSaveAll').click();
+  // Give a pending auto-save its turn before pressing the button ourselves.
+  await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 50)));
+  if (await state() === 'ready') await page.locator('#btnSaveAll').click();
   await page.waitForFunction(() => !document.getElementById('savedNote').classList.contains('hidden'));
 }
 
