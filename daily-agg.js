@@ -232,6 +232,140 @@ const DailyAgg = (() => {
     }).sort((a, b) => a.date.localeCompare(b.date) || a.tag.localeCompare(b.tag));
   }
 
+  /* Products and status per order, for the shared database's order_items.
+     Same grain and keys as aggregateAffiliate's order parts, one entry per
+     source row, so a revised report replaces an order's items exactly as it
+     replaces its part. Every status is kept, cancelled and unpaid included:
+     the parts leave them out of the totals, this is where they stay visible.
+
+     Item: { p product key, n name, s shop, si shop id, st status, q qty,
+             g purchase value, c commission, r refund, h price,
+             pct Shopee commission %, a 'd'|'i' direct/indirect, k category }.
+     The product key is Shopee's item ID when the report has one, otherwise
+     a fingerprint of shop + name. No buyer data exists in this report;
+     order IDs leave the browser only as the same hash the parts use. */
+  const ITEM_ID_COLUMNS = ['ID Barang', 'ID Produk', 'Item ID', 'ID Item'];
+  const ITEM_TEXT = { n: 300, s: 200, si: 40, st: 64, k: 120 };
+  const ITEM_STATUS = ['Selesai', 'Tertunda', 'Dibatalkan', 'Belum Dibayar'];
+  const clip = (v, max) => {
+    const s = String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+    if (s === '--') return '';
+    // At most max UTF-16 units (the database's limit), never half a pair.
+    const chars = Array.from(s);
+    let out = '';
+    for (const ch of chars) { if (out.length + ch.length > max) break; out += ch; }
+    // A lone surrogate in the source would not survive JSON into jsonb.
+    return out.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '');
+  };
+  function percent(v) {
+    const s = String(v == null ? '' : v).trim().replace('%', '');
+    if (!s || s === '--') return null;
+    const n = num(s);
+    return Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
+  }
+  function productKey(r) {
+    const id = String(pick(r, ITEM_ID_COLUMNS)).trim();
+    if (/^\d{1,30}$/.test(id)) return 'i:' + id;
+    return 'h:' + hashRow({ shop: String(pick(r, ['Nama Toko'])).trim(), name: String(pick(r, ['Nama Barange', 'Nama Barang'])).trim() });
+  }
+  function aggregateItems(rows) {
+    const attrCol = attrColumn(rows);
+    const by = new Map(), seen = new Set();
+    for (const r of rows) {
+      const date = day(r['Waktu Pemesanan']);
+      if (!isDate(date)) continue;
+      // Rows prepare() drops as duplicates within the file are dropped here too.
+      const h = hashRow(r);
+      if (seen.has(h)) continue;
+      seen.add(h);
+      const tag = cleanTag(r['Tag_link1']);
+      const orderId = String(r['ID Pemesanan'] || '').trim();
+      const orderKey = orderId ? hashRow({ orderId }) : 'r:' + h;
+      const key = date + '|' + tag + '|' + orderKey;
+      let b = by.get(key);
+      if (!b) { b = { date, tag, order_key: orderKey, items: [] }; by.set(key, b); }
+      const item = {
+        p: productKey(r),
+        n: clip(pick(r, ['Nama Barange', 'Nama Barang']), ITEM_TEXT.n),
+        s: clip(pick(r, ['Nama Toko']), ITEM_TEXT.s),
+        si: /^\d{1,40}$/.test(String(pick(r, ['ID Shop', 'ID Toko'])).trim()) ? String(pick(r, ['ID Shop', 'ID Toko'])).trim() : '',
+        st: clip(r['Status Pesanan'], ITEM_TEXT.st),
+        q: num(r['Jumlah']),
+        g: num(r['Nilai Pembelian(Rp)']),
+        c: num(pick(r, ['Total Komisi per Produk(Rp)', 'Total Komisi per Pesanan(Rp)', 'Komisi Bersih Affiliate (Rp)'])),
+        r: num(r['Jumlah Pengembalian Dana(Rp)']),
+        h: num(r['Harga(Rp)']),
+        k: clip(pick(r, ['L1 Kategori Global']), ITEM_TEXT.k),
+      };
+      const pct = percent(r['Persentase Komisi Shopee pada Produk']);
+      if (pct != null) item.pct = pct;
+      const kind = attrCol ? attrKind(r[attrCol]) : '';
+      if (kind) item.a = kind === 'direct' ? 'd' : 'i';
+      b.items.push(item);
+    }
+    return [...by.values()].sort((a, b) => a.date.localeCompare(b.date) || a.tag.localeCompare(b.tag)
+      || (a.order_key < b.order_key ? -1 : a.order_key > b.order_key ? 1 : 0));
+  }
+
+  /* Per product and per tag, from order_items as daily_items returns them.
+     Orders are counted once per group; an order with a cancelled item and a
+     kept one counts as cancelled for the cancellation rate, as engine.js does.
+     Cancelled rows carry 0 commission in Shopee's report, so the commission
+     they would have earned is estimated: (refund + purchase value) x the
+     item's commission %, an estimate, not what Shopee would have paid. */
+  function statusKey(st) {
+    return st === 'Selesai' ? 'done' : st === 'Tertunda' ? 'pending' : st === 'Dibatalkan' ? 'cancelled'
+      : st === 'Belum Dibayar' ? 'unpaid' : 'other';
+  }
+  function summarizeItems(orders, keyOf) {
+    const groups = new Map();
+    const blank = key => ({ key, orders: new Set(), done: new Set(), pending: new Set(), cancelled: new Set(), unpaid: new Set(),
+      other: new Set(), direct: new Set(), indirect: new Set(), qty: 0, gmv: 0, comm: 0, comm_done: 0, comm_pending: 0,
+      cancelled_value: 0, cancelled_comm_est: 0, tags: new Map(), name: '', shop: '', pct: null, price: 0 });
+    for (const o of orders || []) {
+      for (const it of o.items || []) {
+        const keys = keyOf(o, it);
+        for (const key of Array.isArray(keys) ? keys : [keys]) {
+          if (key == null) continue;
+          let g = groups.get(key);
+          if (!g) { g = blank(key); groups.set(key, g); }
+          const id = o.date + '|' + o.tag + '|' + o.order_key, sk = statusKey(it.st);
+          g[sk].add(id);
+          if (!g.name && it.n) { g.name = it.n; g.shop = it.s || ''; }
+          if (it.pct != null) g.pct = it.pct;
+          if (it.h) g.price = it.h;
+          if (sk === 'cancelled') {
+            const value = (it.r || 0) + (it.g || 0);
+            g.cancelled_value += value;
+            if (it.pct != null) g.cancelled_comm_est += value * it.pct / 100;
+            continue;
+          }
+          if (sk === 'unpaid') continue;
+          g.orders.add(id);
+          if (it.a === 'd') g.direct.add(id); else if (it.a === 'i') g.indirect.add(id);
+          g.qty += it.q || 0; g.gmv += it.g || 0; g.comm += it.c || 0;
+          if (sk === 'done') g.comm_done += it.c || 0; else if (sk === 'pending') g.comm_pending += it.c || 0;
+          g.tags.set(o.tag, (g.tags.get(o.tag) || 0) + (it.c || 0));
+        }
+      }
+    }
+    return [...groups.values()].map(g => {
+      const cancelled = g.cancelled.size;
+      const done = [...g.done].filter(id => !g.cancelled.has(id)).length;
+      const pending = [...g.pending].filter(id => !g.cancelled.has(id)).length;
+      // Settled = finished either way; pending orders have not decided yet.
+      const settled = done + cancelled;
+      return { key: g.key, name: g.name, shop: g.shop, pct: g.pct, price: g.price,
+        orders: new Set([...g.orders, ...g.cancelled]).size, kept: g.orders.size, done, pending, cancelled,
+        unpaid: [...g.unpaid].filter(id => !g.orders.has(id) && !g.cancelled.has(id)).length,
+        direct: g.direct.size, indirect: g.indirect.size,
+        qty: g.qty, gmv: g.gmv, comm: g.comm, comm_done: g.comm_done, comm_pending: g.comm_pending,
+        cancelled_value: g.cancelled_value, cancelled_comm_est: g.cancelled_comm_est,
+        cancel_rate: settled ? cancelled / settled * 100 : null, settled,
+        tags: [...g.tags.entries()].sort((a, b) => b[1] - a[1]).map(([tag, comm]) => ({ tag, comm })) };
+    });
+  }
+
   /* Meta ads export → one record per (date, ad_key): the Ad ID when the row
      has a usable one, else the ad name (ad_unit is the name either way).
      Already daily, but the same ad can appear on several rows per day. */
@@ -511,6 +645,7 @@ const DailyAgg = (() => {
     aggregateAffiliate, aggregateAds, aggregateClicks, adIdOf, fingerprinted, mergeVersion,
     partsTotals, sortedParts, ORDER_KEY, PART_KEY, AMOUNTS, ATTR, attrKind, attrColumn, partAttr,
     planIngest, num, day, isDate, rowDate, aggregate, mergeDaily,
+    aggregateItems, summarizeItems, statusKey, ITEM_STATUS,
   };
 })();
 

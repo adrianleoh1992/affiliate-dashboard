@@ -222,6 +222,7 @@
       $('storedNote').textContent = start || end ? 'Tidak ada data pada rentang ini' : 'Belum ada data tersimpan';
       $('storedStrip').innerHTML = '';
       renderStoredAttr([]);
+      renderProducts(account, start, end, []);
       $('tblStored').querySelector('thead').innerHTML = '';
       $('tblStored').querySelector('tbody').innerHTML =
         '<tr><td style="text-align:center;color:var(--text-mute);padding:26px">Unggah CSV lalu tekan Simpan ke Riwayat.</td></tr>';
@@ -298,6 +299,7 @@
     ]}, options: { scales: { y: CT.axis('count', { beginAtZero: true }) } } });
 
     renderStoredAttr(aff);
+    renderProducts(account, start, end, aff);
 
     const cols = ['Tanggal', 'Komisi Efektif', 'Biaya+PPN', 'Laba', 'ROAS', 'Order', 'Klik Meta', 'Klik Shopee', '% Masuk', 'CPC'];
     $('tblStored').querySelector('thead').innerHTML = '<tr>' +
@@ -351,6 +353,12 @@
       : '<tr><td class="tbl-empty">Belum ada laporan komisi tersimpan pada rentang ini.</td></tr>';
     tb.querySelector('tfoot').innerHTML = rows.length ? `<tr><td>Total akun</td>${cells(all)}</tr>` : '';
     $('storedAttrNote').textContent = rows.length ? `${nf(rows.length)} tag` + (unk ? ' · sebagian belum punya tipe pesanan' : '') : '';
+  }
+
+  /* Products, order status and payouts (stored-products.js), from the
+     shared database. Not awaited: the cards fill in when the fetch returns. */
+  function renderProducts(account, start, end, aff) {
+    if (window.StoredProducts) run(() => window.StoredProducts.render({ store: STORE, account, start, end, aff }));
   }
 
   async function renderUploads() {
@@ -471,7 +479,8 @@
     const plan = PLAN, account = plan.acct;
     SAVING = true;
     btn.disabled = true; btn.textContent = 'Menyimpan...';
-    let added = 0, updated = 0, skipped = 0, refused = [];
+    let added = 0, updated = 0, skipped = 0, refused = [], itemOrders = 0;
+    const itemErrors = [];
     try {
       for (const it of plan.items) {
         if (it.seenBefore) { skipped++; continue; }
@@ -487,13 +496,17 @@
         } catch (e) { refused.push({ file: it.file, error: e.message }); continue; }
         added += res.added; updated += res.updated;
         if (res.skipped) skipped++;
+        if (res.items) { if (res.items.error) itemErrors.push(res.items.error); else itemOrders += res.items.orders; }
       }
       if (ACCT !== account || account.name !== shopeeName()) return;
+      if (window.StoredProducts) window.StoredProducts.invalidate();
       await refreshCoverage(); await renderStored(); await renderUploads(); await renderDayIndex(); await buildPlan();
       $('ingestPlan').classList.add('hidden');
       $('savedNote').innerHTML = `<b>Tersimpan ke ${esc(account.name)}</b> — ${nf(added)} baris baru, ${nf(updated)} diperbarui`
         + (skipped ? `, ${skipped} file dilewati karena sudah pernah diunggah` : '')
         + (refused.length ? `. <b>${refused.length} file tidak disimpan</b> (${esc(refused[0].file)}): ${esc(refused[0].error)}` : '')
+        + (itemOrders ? `. Produk dan status ${nf(itemOrders)} pesanan tercatat di database bersama` : '')
+        + (itemErrors.length ? `. <b>Rincian produk belum tersimpan</b> (angka total sudah aman): ${esc(itemErrors[0])}. Unggah ulang laporan komisinya untuk mencoba lagi` : '')
         + `. Buka tab <b>Data Tersimpan</b> untuk melihat trennya.`
         + (window.__cloudStore ? (STORE.enabled
           ? (refused.length && !added && !updated ? ' <b>Belum tersimpan di database bersama.</b> Perbaiki penyebabnya lalu tekan Simpan lagi.' : ' Tercatat juga di database bersama (cloud) untuk seluruh tim.')

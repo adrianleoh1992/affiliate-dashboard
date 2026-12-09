@@ -32,6 +32,8 @@ ada di tabel yang sama dengan kolom `account_id`, di schema privat `dashboard`.
 | `team_members` | Pengguna Supabase Auth yang disetujui: `role` (`member`/`admin`) dan `active` (mencabut = `false`, tidak dihapus) |
 | `account_access` | Akun yang boleh dilihat dan diisi seorang anggota selain miliknya (`granted`) |
 | `account_settings` | Per akun: pasangan iklan↔tag (`tag_map`), Ad ID↔tag (`ad_id_map`), Setelan (`opts`), nama akun iklan (`ads_account`), pilihan akun Meta (`meta`, tanpa token) |
+| `order_items` | Rincian produk per pesanan (kunci sama dengan `order_parts`): nama produk, ID produk bila ada, toko, harga, % komisi Shopee, status (Selesai/Tertunda/Dibatalkan/Belum Dibayar), qty, nilai, komisi, refund, langsung/tidak langsung, kategori |
+| `payouts` | Pencairan komisi yang benar-benar diterima: tanggal cair, jumlah, periode opsional, catatan. Menghapus = `removed`, tidak dihapus permanen |
 
 `accounts.owner` adalah pemilik akun. Nama akun unik di seluruh database: menyimpan
 dengan nama akun milik orang lain ditolak dengan pesan "minta admin memberi akses",
@@ -39,8 +41,15 @@ supaya satu akun Shopee tidak tercatat dua kali.
 
 Setiap baris membawa `rev`, yaitu revisi saat baris itu terakhir ditulis.
 
-CSV mentah, nama/alamat pembeli, nama produk, toko, dan ID order asli **tidak**
-dikirim. ID order hanya disimpan sebagai hash 16 karakter, sama seperti di browser.
+CSV mentah, nama/alamat pembeli, dan ID order asli **tidak** dikirim. ID order
+hanya disimpan sebagai hash 16 karakter, sama seperti di browser. Nama produk dan
+toko (bukan data pembeli) disimpan sejak Desember 2026 di `order_items`, terpisah
+dari angka harian: `daily_put_items` dipanggil setelah `daily_ingest` berhasil, dan
+`daily_items` hanya mengembalikan pesanan yang masih ada di `order_parts`, jadi
+tanggal yang dihapus atau backup yang dipulihkan tidak menampilkan produk usang.
+Rincian produk hanya disimpan saat masuk ke database bersama (tidak di IndexedDB
+atau backup JSON). Laporan lama yang diunggah ulang mengisi produknya tanpa
+mengubah total.
 Token Meta Ads tidak pernah disimpan di database.
 
 ## Cara kerja sinkronisasi

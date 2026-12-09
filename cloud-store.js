@@ -23,6 +23,7 @@ const CloudStore = (() => {
   const KINDS = ['affiliate', 'ads', 'clicks'];
   const SESSION_KEY = 'adash_supabase_session_v1';
   const FRESH_MS = 3000;
+  const ITEM_CHUNK = 1500;
   const agg = () => typeof DailyAgg !== 'undefined' ? DailyAgg : require('./daily-agg');
   const daily = () => typeof DailyStore !== 'undefined' ? DailyStore : require('./daily-store');
 
@@ -406,7 +407,53 @@ const CloudStore = (() => {
         }
       }
       if (!result.skipped) await this.pullAfterWrite(name, link.remoteId);
-      return { added: result.added, updated: result.updated, duplicates: result.duplicates, ...(result.skipped ? { skipped: true } : {}) };
+      // Products and status per order go next to the totals. A file already
+      // saved (skipped) still sends them, so re-uploading an old report fills
+      // in its products without changing any total. A failure here never
+      // undoes the saved totals; it is reported beside them.
+      let items = null;
+      if (kind === 'affiliate') {
+        try { items = await this.putItems(link.remoteId, A.aggregateItems(o.rawRows)); }
+        catch (error) { items = { error: error.message }; }
+      }
+      return { added: result.added, updated: result.updated, duplicates: result.duplicates,
+        ...(result.skipped ? { skipped: true } : {}), ...(items ? { items } : {}) };
+    }
+
+    // Order items in chunks, so one large report never makes one huge request.
+    async putItems(remoteId, orders) {
+      let written = 0;
+      for (let i = 0; i < orders.length; i += ITEM_CHUNK) {
+        const result = await this.client.rpc('daily_put_items', { p_account_id: remoteId, p_orders: orders.slice(i, i + ITEM_CHUNK) });
+        written += result.written || 0;
+      }
+      return { orders: orders.length, written };
+    }
+    // The shared account's id for reads; null while signed out or unlinked.
+    async remoteId(accountId) {
+      if (!this.enabled) return null;
+      const name = await this.localName(accountId);
+      const cached = this.state.get(name);
+      if (cached && cached.remoteId) return cached.remoteId;
+      const remote = await this.remoteAccount(name);
+      return remote ? remote.id : null;
+    }
+    // Saved products and status per order between two dates (null = open).
+    async items(accountId, start, end) {
+      const id = await this.remoteId(accountId);
+      if (!id) return null;
+      return this.client.rpc('daily_items', { p_account_id: id, p_start: start || null, p_end: end || null });
+    }
+    async payouts(accountId) {
+      const id = await this.remoteId(accountId);
+      if (!id) return null;
+      return this.client.rpc('daily_payouts', { p_account_id: id });
+    }
+    // Add, change ({id, ...}) or remove ({id, removed: true}) one payout.
+    async putPayout(accountId, payout) {
+      const name = await this.localName(accountId);
+      const link = await this.ready(name, { create: true });
+      return this.client.rpc('daily_put_payout', { p_account_id: link.remoteId, p_payout: payout });
     }
 
     async deleteDay(accountId, kind, date) {

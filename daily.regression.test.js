@@ -834,6 +834,31 @@ test('direct and indirect commission is kept per order, and backups carry it', a
   assert.deepEqual(Object.values(day.order_parts).map(p => A.partAttr(p).bits).sort(), [1, 2]);
 });
 
+test('order items use the order parts keys, keep every status and drop in-file duplicates', () => {
+  const rows = [
+    affiliate('o1', '2026-08-01', { 'Nama Toko': 'Toko A', 'Nama Barange': 'Serum', 'Persentase Komisi Shopee pada Produk': '7.5%', 'ID Barang': '123456' }),
+    affiliate('o1', '2026-08-01', { 'Nama Toko': 'Toko A', 'Nama Barange': 'Serum', 'Persentase Komisi Shopee pada Produk': '7.5%', 'ID Barang': '123456' }),
+    affiliate('o1', '2026-08-01', { 'ID Produk': 'other', 'Nama Toko': 'Toko A', 'Nama Barange': 'Toner 😀' + 'x'.repeat(400) }),
+    affiliate('o2', '2026-08-01', { 'Status Pesanan': 'Dibatalkan', 'Total Komisi per Produk(Rp)': '0', 'Jumlah Pengembalian Dana(Rp)': '1000', 'Nama Barange': 'Serum', 'Nama Toko': 'Toko A' }),
+    affiliate('', '2026-08-02', { 'Status Pesanan': 'Belum Dibayar', 'Persentase Komisi Shopee pada Produk': '--' }),
+    affiliate('o3', 'bukan tanggal'),
+  ];
+  const items = A.aggregateItems(rows);
+  const parts = A.aggregateAffiliate(rows.slice(0, 1).concat(rows.slice(2)));
+  assert.deepEqual(items.map(o => o.date + '|' + o.tag + '|' + o.order_key).sort(),
+    parts.flatMap(r => Object.keys(r.order_parts).map(k => r.date + '|' + r.tag + '|' + k)).sort());
+  const o1 = items.find(o => o.items.length === 2);
+  assert.equal(o1.tag, 'Alpha');
+  assert.deepEqual(o1.items[0], { p: 'i:123456', n: 'Serum', s: 'Toko A', si: '', st: 'Selesai', q: 1, g: 1000, c: 200, r: 0, h: 0, k: '', pct: 7.5 });
+  assert.ok(o1.items[1].n.length <= 300 && !/[\ud800-\udfff]$/.test(o1.items[1].n.replace(/😀/, '')), 'long names are cut at 300 units, never inside a pair');
+  assert.equal(items.find(o => o.order_key.startsWith('r:')).items[0].pct, undefined);
+  const [all] = A.summarizeItems(items, () => '*');
+  assert.deepEqual([all.orders, all.kept, all.done, all.cancelled, all.unpaid, all.cancel_rate], [2, 1, 1, 1, 1, 50]);
+  assert.equal(all.comm, 400);
+  const serum = A.summarizeItems(items, (o, it) => it.p).filter(g => g.name === 'Serum');
+  assert.equal(serum.length, 2, 'with an item ID the product key is the ID; without one, shop + name');
+});
+
 (async () => {
   let failures = 0;
   for (const { name, fn } of cases) {
