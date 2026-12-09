@@ -107,8 +107,30 @@
     defaultRange();
     setError(''); setStatus(saved.lastPull ? `Tarikan terakhir: ${saved.lastPull}` : '');
     if (SAVED.acct !== active()) SAVED = { acct: null, dates: [] };
-    savedHint(); loadSaved();
+    savedHint(); loadSaved(); cloudLine();
     openModal('metaModal');
+  }
+
+  /* What the shared database holds beyond spend: creative metrics, structure
+     and change history (meta-capture.js). Shown, never required. */
+  let CLOUD_NOTE = null;
+  async function cloudLine() {
+    const acct = active(), el = $('metaCloud'), C = window.MetaCapture;
+    if (!C || !C.summary) return;
+    if (CLOUD_NOTE && CLOUD_NOTE.acct === acct) { el.textContent = CLOUD_NOTE.text; return; }
+    el.textContent = '';
+    try {
+      const data = await C.summary(acct);
+      if (acct !== active()) return;
+      if (!data) {
+        el.textContent = 'Masuk ke database bersama agar setiap tarikan juga menyimpan metrik kreatif, placement, struktur kampanye dan riwayat perubahan iklan.';
+        return;
+      }
+      const t = data.totals || {};
+      el.textContent = t.ad_daily
+        ? `Di cloud: metrik kreatif ${t.ad_daily_days} hari (${t.first_day} — ${t.last_day}), ${t.objects} kampanye/ad set/iklan, ${t.changes} perubahan tercatat. Setiap tarikan menambah dan memperbaruinya.`
+        : 'Setiap tarikan juga menyimpan metrik kreatif, placement, struktur kampanye dan riwayat perubahan iklan ke cloud.';
+    } catch (e) { /* cloud unreachable: the pull still works */ }
   }
 
   async function loadAccounts() {
@@ -268,6 +290,16 @@
       if (info) patch.adAccountTimezone = info.timezone;
       store(patch, acct);
       withGaps(added, result.gaps);
+      // Creative metrics, placements, structure and change history go to the
+      // cloud in the background; a failure there never undoes the pull.
+      if (window.MetaCapture && window.MetaCapture.afterPull) {
+        window.MetaCapture.afterPull({ api, token: TOKEN, adAccount: account, since, until, result, acct }).then(r => {
+          if (!r || r.state === 'signed-out') return;
+          CLOUD_NOTE = { acct, text: r.message };
+          if (acct === active()) $('metaCloud').textContent = r.message;
+          toast(r.state === 'saved' ? (r.summary.failed.length ? 'Riwayat Meta tersimpan sebagian ke cloud' : 'Riwayat Meta tersimpan ke cloud') : 'Riwayat Meta gagal disimpan ke cloud');
+        });
+      }
       if (BUSY === controller) setBusy(null);
       // Importing a large file blocks the page; an Escape pressed meanwhile is
       // handled first, so a warning is not written into a dialog about to close.

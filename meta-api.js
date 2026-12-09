@@ -21,6 +21,21 @@
   const INSIGHT_FIELDS = ['ad_id', 'ad_name', 'adset_name', 'campaign_name', 'account_currency', 'spend', 'impressions',
     'reach', 'frequency', 'inline_link_clicks', 'clicks', 'inline_link_click_ctr', 'cpm', 'actions',
     'quality_ranking', 'engagement_rate_ranking', 'conversion_rate_ranking'];
+  // Kept in the cloud as creative metrics (meta-capture.js); the CSV ignores
+  // them. If Meta refuses one (code 100), the pull retries without them so
+  // spend is never lost to a metric.
+  const CREATIVE_FIELDS = ['campaign_id', 'adset_id', 'video_play_actions', 'video_thruplay_watched_actions',
+    'video_p25_watched_actions', 'video_p50_watched_actions', 'video_p75_watched_actions', 'video_p95_watched_actions',
+    'video_p100_watched_actions'];
+  const PLACEMENT_FIELDS = ['ad_id', 'spend', 'impressions', 'reach', 'inline_link_clicks', 'clicks', 'actions'];
+  const ACTIVITY_FIELDS = ['event_time', 'event_type', 'translated_event_type', 'object_id', 'object_name', 'object_type',
+    'extra_data', 'actor_name'];
+  const STRUCTURE_FIELDS = {
+    ad: 'id,name,status,effective_status,adset_id,campaign_id,created_time,updated_time',
+    creative: 'creative{id,object_story_spec,asset_feed_spec,link_url,object_url,template_url}',
+    adset: 'id,name,campaign_id,status,effective_status,daily_budget,lifetime_budget,optimization_goal,bid_strategy,created_time,updated_time',
+    campaign: 'id,name,status,effective_status,objective,daily_budget,lifetime_budget,bid_strategy,created_time,updated_time',
+  };
   // Insights at level=ad leave out ARCHIVED and DELETED ads unless a status
   // filter names them (Meta: "Manage Your Ad Object's Status"). Losing ads are
   // exactly the ones people delete, so every status is requested explicitly.
@@ -179,20 +194,24 @@
       const account = normalizeAccountId(accountId);
       const chunks = splitRange(since, until, opts.chunkDays);
       const rows = [], totals = new Map();
-      let filtered = true;
+      let filtered = true, extras = opts.creative !== false;
       for (let i = 0; i < chunks.length; i++) {
         if (opts.onProgress) opts.onProgress({ step: i, total: chunks.length, range: chunks[i] });
         const range = { since: chunks[i].since, until: chunks[i].until };
-        const params = { level: 'ad', time_increment: '1', fields: INSIGHT_FIELDS.join(','), time_range: range, limit: String(PAGE_LIMIT) };
         let part;
-        try {
-          part = await all(url(account + '/insights', filtered ? Object.assign({ filtering: [{ field: 'ad.effective_status', operator: 'IN', value: ALL_STATUSES }] }, params) : params), token, opts.signal);
-        } catch (err) {
-          // An invalid-parameter answer to the status filter must not block
-          // the pull; the daily totals below then show what went missing.
-          if (!(err instanceof MetaApiError && err.code === 100 && filtered)) throw err;
-          filtered = false;
-          part = await all(url(account + '/insights', params), token, opts.signal);
+        for (;;) {
+          const fields = extras ? INSIGHT_FIELDS.concat(CREATIVE_FIELDS) : INSIGHT_FIELDS;
+          const params = { level: 'ad', time_increment: '1', fields: fields.join(','), time_range: range, limit: String(PAGE_LIMIT) };
+          try {
+            part = await all(url(account + '/insights', filtered ? Object.assign({ filtering: [{ field: 'ad.effective_status', operator: 'IN', value: ALL_STATUSES }] }, params) : params), token, opts.signal);
+            break;
+          } catch (err) {
+            // An invalid-parameter answer to the extra metrics or the status
+            // filter must not block the pull; the daily totals below then
+            // show what went missing.
+            if (!(err instanceof MetaApiError && err.code === 100 && (extras || filtered))) throw err;
+            if (extras) extras = false; else filtered = false;
+          }
         }
         rows.push(...part);
         const daily = await all(url(account + '/insights', { time_increment: '1', fields: 'spend', time_range: range, limit: String(PAGE_LIMIT) }), token, opts.signal);
@@ -215,10 +234,70 @@
         try { delivery = await fetchDelivery(rows.map(r => String(r.ad_id || '')), token, opts.signal); }
         catch (err) { if (err && err.name === 'AbortError') throw err; }
       }
-      return { account, since, until, rows, delivery, gaps, filtered };
+      return { account, since, until, rows, delivery, gaps, filtered, creative: extras };
     }
 
-    return { version, listAdAccounts, fetchDailyInsights };
+    /* Per ad, day, platform and position. Same status filter and fallback as
+       the daily pull. Only for the cloud history (meta-capture.js). */
+    async function fetchPlacements(token, accountId, since, until, opts) {
+      opts = opts || {};
+      token = requireToken(token);
+      const account = normalizeAccountId(accountId), rows = [];
+      let filtered = true;
+      for (const chunk of splitRange(since, until, opts.chunkDays)) {
+        const params = { level: 'ad', time_increment: '1', breakdowns: 'publisher_platform,platform_position',
+          fields: PLACEMENT_FIELDS.join(','), time_range: { since: chunk.since, until: chunk.until }, limit: String(PAGE_LIMIT) };
+        try {
+          rows.push(...await all(url(account + '/insights', filtered ? Object.assign({ filtering: [{ field: 'ad.effective_status', operator: 'IN', value: ALL_STATUSES }] }, params) : params), token, opts.signal));
+        } catch (err) {
+          if (!(err instanceof MetaApiError && err.code === 100 && filtered)) throw err;
+          filtered = false;
+          rows.push(...await all(url(account + '/insights', params), token, opts.signal));
+        }
+      }
+      return rows;
+    }
+
+    /* Current campaign / ad set / ad settings for the ads that delivered.
+       Ads first (they name their ad set and campaign), then those parents.
+       The creative (for the link) is optional: some tokens may not read it. */
+    async function fetchStructure(token, adIds, opts) {
+      opts = opts || {};
+      token = requireToken(token);
+      async function byIds(list, fields) {
+        const out = [], ids = [...new Set(list.map(String).filter(id => /^\d+$/.test(id)))];
+        for (let i = 0; i < ids.length; i += 50) {
+          const body = await get(url('', { ids: ids.slice(i, i + 50).join(','), fields }), token, opts.signal);
+          Object.values(body || {}).forEach(o => { if (o && o.id) out.push(o); });
+        }
+        return out;
+      }
+      let ads, creative = true;
+      try { ads = await byIds(adIds, STRUCTURE_FIELDS.ad + ',' + STRUCTURE_FIELDS.creative); }
+      catch (err) {
+        if (!(err instanceof MetaApiError) || err.kind === 'network') throw err;
+        creative = false;
+        ads = await byIds(adIds, STRUCTURE_FIELDS.ad);
+      }
+      const adsets = await byIds(ads.map(a => a.adset_id), STRUCTURE_FIELDS.adset);
+      const campaigns = await byIds(ads.map(a => a.campaign_id).concat(adsets.map(a => a.campaign_id)), STRUCTURE_FIELDS.campaign);
+      return { ads, adsets, campaigns, creative };
+    }
+
+    /* Meta's own change log for the ad account (Ads Manager → history):
+       status, budget, bid, targeting and creative edits, with time and actor.
+       Times are unix seconds; one day of margin on each side covers the
+       account's timezone, and stored entries are deduplicated anyway. */
+    async function fetchActivities(token, accountId, since, until, opts) {
+      opts = opts || {};
+      token = requireToken(token);
+      const account = normalizeAccountId(accountId);
+      const from = Math.floor(Date.parse(shift(since, -1) + 'T00:00:00Z') / 1000);
+      const to = Math.min(Math.floor(Date.parse(shift(until, 2) + 'T00:00:00Z') / 1000), Math.floor((opts.now || Date.now()) / 1000));
+      return all(url(account + '/activities', { since: String(from), until: String(to), fields: ACTIVITY_FIELDS.join(','), limit: String(PAGE_LIMIT) }), token, opts.signal);
+    }
+
+    return { version, listAdAccounts, fetchDailyInsights, fetchPlacements, fetchStructure, fetchActivities };
   }
 
   const action = (row, type) => {
@@ -286,5 +365,5 @@
     return shift(day, -1);
   }
 
-  return { VERSION, CHUNK_DAYS, MAX_DAYS, ALL_STATUSES, VOLATILE_COLUMNS, MetaApiError, accountYesterday, create, splitRange, normalizeAccountId, describeError, toCsv, fileName, shift, isDate };
+  return { VERSION, CREATIVE_FIELDS, CHUNK_DAYS, MAX_DAYS, ALL_STATUSES, VOLATILE_COLUMNS, MetaApiError, accountYesterday, create, splitRange, normalizeAccountId, describeError, toCsv, fileName, shift, isDate };
 });

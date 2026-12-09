@@ -251,3 +251,52 @@ test('yesterday follows the ad account timezone', () => {
   assert.equal(M.accountYesterday('America/Los_Angeles', now), '2026-10-16');
   assert.ok(M.isDate(M.accountYesterday('Not/AZone', now)), 'an unknown zone falls back to the browser date');
 });
+
+test('creative metrics ride on the daily pull; a refused metric is dropped, not the pull', async () => {
+  const fetch = fakeFetch([
+    [u => u.pathname.endsWith('/insights') && u.searchParams.get('level') === 'ad' && u.searchParams.get('fields').includes('video_p25'),
+      { status: 400, body: { error: { code: 100, message: '(#100) video_p95_watched_actions is not valid' } } }],
+    [u => u.pathname.endsWith('/insights') && u.searchParams.get('level') === 'ad', { body: { data: [insight('Alpha', '2026-08-01', 100)] } }],
+    [u => u.pathname.endsWith('/insights'), { body: { data: [{ spend: '100', date_start: '2026-08-01', date_stop: '2026-08-01' }] } }],
+    [u => u.searchParams.get('ids'), { body: {} }],
+  ]);
+  const result = await M.create({ fetch }).fetchDailyInsights('T', '1001', '2026-08-01', '2026-08-01');
+  assert.equal(result.creative, false);
+  assert.equal(result.filtered, true, 'the status filter is kept when only a metric was refused');
+  assert.equal(result.rows.length, 1);
+  const ok = fakeFetch([
+    [u => u.pathname.endsWith('/insights') && u.searchParams.get('level') === 'ad', { body: { data: [] } }],
+    [u => u.pathname.endsWith('/insights'), { body: { data: [] } }],
+  ]);
+  const plain = await M.create({ fetch: ok }).fetchDailyInsights('T', '1001', '2026-08-01', '2026-08-01');
+  assert.equal(plain.creative, true);
+  const fields = ok.calls[0].url.searchParams.get('fields').split(',');
+  for (const f of M.CREATIVE_FIELDS) assert.ok(fields.includes(f), f);
+});
+
+test('placements, structure and the activity log use the expected Graph calls', async () => {
+  const fetch = fakeFetch([
+    [u => u.pathname.endsWith('/insights'), u => ({ body: { data: [{ ad_id: '95', publisher_platform: 'instagram', platform_position: 'feed', spend: '10', date_start: '2026-08-01' }] } })],
+    [u => u.pathname.endsWith('/activities'), { body: { data: [{ event_time: '2026-08-01T00:00:00+0000', event_type: 'update_ad_run_status' }] } }],
+    [u => (u.searchParams.get('fields') || '').startsWith('id,name,status,effective_status,adset_id') && (u.searchParams.get('fields') || '').includes('creative{'),
+      { status: 400, body: { error: { code: 10, message: 'no permission for creative' } } }],
+    [u => (u.searchParams.get('fields') || '').startsWith('id,name,status,effective_status,adset_id'),
+      { body: { 95: { id: '95', name: 'Ad', adset_id: '2200000001', campaign_id: '3300000001' } } }],
+    [u => (u.searchParams.get('fields') || '').includes('optimization_goal'), { body: { 2200000001: { id: '2200000001', campaign_id: '3300000001', daily_budget: '100000' } } }],
+    [u => (u.searchParams.get('fields') || '').includes('objective'), { body: { 3300000001: { id: '3300000001', objective: 'OUTCOME_TRAFFIC' } } }],
+  ]);
+  const api = M.create({ fetch });
+  const place = await api.fetchPlacements('T', '1001', '2026-08-01', '2026-08-01');
+  assert.equal(place.length, 1);
+  assert.equal(fetch.calls[0].url.searchParams.get('breakdowns'), 'publisher_platform,platform_position');
+  const s = await api.fetchStructure('T', ['95']);
+  assert.equal(s.creative, false);
+  assert.equal(s.ads.length, 1);
+  assert.equal(s.adsets[0].daily_budget, '100000');
+  assert.equal(s.campaigns[0].objective, 'OUTCOME_TRAFFIC');
+  const log = await api.fetchActivities('T', '1001', '2026-08-01', '2026-08-02', { now: Date.parse('2026-12-01T00:00:00Z') });
+  assert.equal(log.length, 1);
+  const call = fetch.calls.find(c => c.url.pathname.endsWith('/act_1001/activities')).url;
+  assert.equal(call.searchParams.get('since'), String(Date.parse('2026-07-31T00:00:00Z') / 1000));
+  assert.equal(call.searchParams.get('until'), String(Date.parse('2026-08-04T00:00:00Z') / 1000));
+});
