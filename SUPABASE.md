@@ -43,6 +43,25 @@ CSV mentah, nama/alamat pembeli, nama produk, toko, dan ID order asli **tidak**
 dikirim. ID order hanya disimpan sebagai hash 16 karakter, sama seperti di browser.
 Token Meta Ads tidak pernah disimpan di database.
 
+### Riwayat Meta (untuk keputusan iklan)
+
+Setiap kali menarik dari Ads Manager sambil masuk ke database bersama,
+`meta-capture.js` membaca tiga hal lagi dengan token yang sama dan menyimpannya
+lewat `public.meta_store` (baca: `public.meta_read`). Tidak ada yang dipakai untuk
+menghitung laba: biaya tetap hanya dari `daily_ads`.
+
+| Tabel | Isi | Aturan simpan |
+|---|---|---|
+| `meta_ad_daily` | Per iklan per hari: spend, impresi, reach, semua klik, klik link, video diputar, tayangan 3 detik, ThruPlay, kuartil 25/50/75/95/100%, peringkat kualitas/engagement/konversi, ID ad set dan kampanye | Tarikan ulang **mengganti** baris akun iklan itu untuk rentang yang ditarik (Meta tidak mengirim hari tanpa tayangan). Kolom video kosong (NULL), bukan 0, bila Meta tidak mengirim metrik video |
+| `meta_placement_daily` | Angka yang sama per iklan, hari, platform dan posisi | Sama; bila panggilan placement gagal, data placement lama dibiarkan |
+| `meta_objects` | Kondisi terakhir kampanye/ad set/iklan: nama, status, objective, budget harian/seumur (angka mentah dari Meta), optimization goal, bid strategy, link iklan, creative ID | Upsert; hanya iklan yang tayang di rentang tarikan dan induknya |
+| `meta_changes` | Riwayat perubahan: log aktivitas Meta (`meta_log`: siapa, kapan, lama → baru) dan perbedaan status/budget/link/nama yang dilihat database antara dua tarikan (`snapshot`, waktu = saat terlihat) | Hanya ditambah, tidak pernah diubah atau dihapus |
+
+Batasan: frekuensi harian = impresi ÷ reach; reach tidak bisa dijumlahkan antar
+hari, jadi frekuensi satu periode tidak bisa dihitung dari baris harian. Perubahan
+jenis `snapshot` hanya tertangkap bila ada tarikan sebelum dan sesudahnya; log Meta
+tidak punya celah itu, selama token boleh membacanya.
+
 ## Cara kerja sinkronisasi
 
 - Browser menyimpan revisi akun yang sedang ia cerminkan. **Simpan** menjalankan

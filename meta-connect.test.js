@@ -81,6 +81,36 @@ async function main() {
     await page.waitForFunction(() => !document.getElementById('savedNote').classList.contains('hidden'));
   });
 
+  test('while signed in, a pull also stores creative metrics and structure in the cloud, never the token', async (page, state) => {
+    state.rows = [insight('Alpha', '2026-08-01', 100, { ad_id: '120000000000105', actions: [{ action_type: 'video_view', value: '7' }] })];
+    state.status = { 120000000000105: 'ACTIVE' };
+    await page.evaluate(() => {
+      window.__rpcCalls = [];
+      const client = { configured: true, signedIn: true, url: 'https://cloud.test', async rpc(name, args) {
+        window.__rpcCalls.push([name, args]);
+        if (name === 'daily_list_accounts') return [{ id: 9, name: 'default' }];
+        if (name === 'meta_store') return { ad_daily: args.p_payload.ad_daily.length, objects: (args.p_payload.objects || []).length };
+        if (name === 'meta_read') return { totals: { ad_daily: 1, ad_daily_days: 1, first_day: '2026-08-01', last_day: '2026-08-01', objects: 1, changes: 0 } };
+        return null;
+      } };
+      window.__cloudStore = new Proxy(window.__cloudStore || {}, { get: (t, k) => (k === 'client' ? client : t[k]) });
+    });
+    await openMeta(page);
+    await pull(page, '2026-08-01', '2026-08-01');
+    await page.waitForFunction(() => window.__rpcCalls.some(c => c[0] === 'meta_store'));
+    const calls = await page.evaluate(() => window.__rpcCalls);
+    const stored = calls.find(c => c[0] === 'meta_store')[1];
+    assert.equal(stored.p_account_id, 9);
+    assert.equal(stored.p_ad_account, 'act_555');
+    assert.equal(stored.p_payload.ad_daily[0].video_3s, 7);
+    assert.equal(stored.p_payload.objects.length, 1);
+    assert.doesNotMatch(JSON.stringify(calls), /SYNTH_TOKEN/);
+    assert.ok(state.calls.some(u => u.searchParams.get('breakdowns') === 'publisher_platform,platform_position'));
+    assert.ok(state.calls.some(u => u.pathname.endsWith('/act_555/activities')));
+    await page.locator('#btnMeta').click();
+    await page.waitForFunction(() => /Riwayat Meta tersimpan di cloud/.test(document.getElementById('metaCloud').textContent));
+  });
+
   test('pulling again replaces the earlier pull instead of double counting', async (page, state) => {
     state.rows = [insight('Alpha', '2026-08-01', 100), insight('Alpha', '2026-08-02', 50)];
     await page.evaluate(() => { document.getElementById('ppn').value = '0'; });
